@@ -1,0 +1,38 @@
+PrepAssist Extractor - Recommended Folder Structure
+
+prepassist-extractor/ │ ├── app/ │ ├── init.py │ ├── main.py │ │ │ ├──
+api/ │ │ ├── init.py │ │ ├── health.py │ │ ├── upload.py │ │ └──
+extract.py │ │ │ ├── parsers/ │ │ ├── init.py │ │ ├── pdf.py │ │ ├──
+docx.py │ │ ├── image.py │ │ └── txt.py │ │ │ ├── chunking/ │ │ ├──
+init.py │ │ └── semantic.py │ │ │ ├── metadata/ │ │ ├── init.py │ │ └──
+extractor.py │ │ │ ├── ocr/ │ │ ├── init.py │ │ └── paddle.py │ │ │ ├──
+models/ │ │ ├── init.py │ │ └── response.py │ │ │ ├── config.py │ └──
+utils.py │ ├── requirements.txt ├── .env ├── Dockerfile └── README.md
+
+Purpose of each folder
+
+app/ Main application package.
+
+api/ FastAPI route handlers (health, upload, extraction endpoints).
+
+parsers/ Individual parsers for PDF, DOCX, Images, and TXT.
+
+chunking/ Semantic chunking logic for RAG.
+
+metadata/ Metadata extraction (title, author, language, headings, etc.).
+
+ocr/ OCR implementation (PaddleOCR and related utilities).
+
+models/ Shared request/response models.
+
+config.py Application configuration and environment settings.
+
+utils.py Shared helper functions.
+
+requirements.txt Python dependencies.
+
+.env Environment variables.
+
+Dockerfile Container configuration for Cloud Run deployment.
+
+README.md Project documentation and setup instructions.

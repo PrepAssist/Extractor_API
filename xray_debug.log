@@ -1,0 +1,543 @@
+Error in process-file: OPENROUTER_API_KEY is not set.
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 45, in xray_process_file
+    extracted_data = extract_file(temp_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/extract.py", line 22, in extract_file
+    return extract_image(file_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/parsers/image.py", line 24, in extract_image
+    raise ValueError("OPENROUTER_API_KEY is not set.")
+ValueError: OPENROUTER_API_KEY is not set.
+
+Executing XRAY for sentence: {'document_id': '20282469-cd4c-4598-ba0b-cf2bfbc7488b', 'document_type': 'image', 'filename': 'tmp6zgh8s9n.jpg', 'pages': 1, 'metadata': {}, 'plain_text': 'There are no handwritten notes or any discernible text within the provided document to extract. The image is a solid red color.', 'markdown': 'There are no handwritten notes or any discernible text within the provided document to extract. The image is a solid red color.', 'tables': [], 'images': [], 'chunks': [], 'citations': [], 'language': 
+Error in process-file: 404 NOT_FOUND. {'error': {'code': 404, 'message': 'models/text-embedding-004 is not found for API version v1beta, or is not supported for embedContent. Call ModelService.ListModels to see the list of available models and their supported methods.', 'status': 'NOT_FOUND'}}
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 45, in xray_process_file
+    extracted_data = extract_file(temp_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/extract.py", line 13, in extract_file
+    return extract_pdf(file_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/parsers/pdf/parser.py", line 45, in extract_pdf
+    vectors = embedding_pipeline(chunks)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/embeddings/pipeline.py", line 19, in process
+    vector = generate_embedding(chunk["text"])
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/embeddings/generator.py", line 13, in generate_embedding
+    response = client.models.embed_content(
+        model="text-embedding-004",
+        contents=text
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/google/genai/models.py", line 6378, in embed_content
+    return self._embed_content(model=model, contents=contents, config=config)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/google/genai/models.py", line 5183, in _embed_content
+    response = self._api_client.request(
+        'post', path, request_dict, http_options
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/google/genai/_api_client.py", line 1618, in request
+    response = self._request(http_request, http_options, stream=False)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/google/genai/_api_client.py", line 1411, in _request
+    return self._retry(self._request_once, http_request, stream)  # type: ignore[no-any-return]
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/tenacity/__init__.py", line 470, in __call__
+    do = self.iter(retry_state=retry_state)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/tenacity/__init__.py", line 371, in iter
+    result = action(retry_state)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/tenacity/__init__.py", line 413, in exc_check
+    raise retry_exc.reraise()
+          ~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/tenacity/__init__.py", line 184, in reraise
+    raise self.last_attempt.result()
+          ~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/.homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/concurrent/futures/_base.py", line 447, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/.homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/concurrent/futures/_base.py", line 396, in __get_result
+    raise self._exception
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/tenacity/__init__.py", line 473, in __call__
+    result = fn(*args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/google/genai/_api_client.py", line 1388, in _request_once
+    errors.APIError.raise_for_response(response)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/google/genai/errors.py", line 155, in raise_for_response
+    cls.raise_error(response.status_code, response_json, response)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/google/genai/errors.py", line 184, in raise_error
+    raise ClientError(status_code, response_json, response)
+google.genai.errors.ClientError: 404 NOT_FOUND. {'error': {'code': 404, 'message': 'models/text-embedding-004 is not found for API version v1beta, or is not supported for embedContent. Call ModelService.ListModels to see the list of available models and their supported methods.', 'status': 'NOT_FOUND'}}
+
+Error in process-file: [400] Vector dimension 3072 does not match the dimension of the index 768
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 45, in xray_process_file
+    extracted_data = extract_file(temp_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/extract.py", line 13, in extract_file
+    return extract_pdf(file_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/parsers/pdf/parser.py", line 48, in extract_pdf
+    count = pinecone_pipeline(
+        vectors,
+        namespace="demo"
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/pinecone/pipeline.py", line 31, in process
+    upload_vectors(
+    ~~~~~~~~~~~~~~^
+    
+    
+    ...<3 lines>...
+    
+    
+    )
+    ^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/pinecone/uploader.py", line 6, in upload_vectors
+    index.upsert(
+    ~~~~~~~~~~~~^
+        vectors=vectors,
+        ^^^^^^^^^^^^^^^^
+        namespace=namespace
+        ^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/_legacy/async_req.py", line 95, in wrapper
+    return canonical(*args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/index/__init__.py", line 280, in upsert
+    return self._upsert_one_batch(vectors=vectors, namespace=namespace, timeout=timeout)
+           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/index/__init__.py", line 340, in _upsert_one_batch
+    response = self._http.post("/vectors/upsert", timeout=timeout, json=body)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/_internal/http_client.py", line 583, in post
+    _raise_for_status(response)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/_internal/http_client.py", line 425, in _raise_for_status
+    raise ApiError(
+    ...<7 lines>...
+    )
+pinecone.errors.exceptions.ApiError: [400] Vector dimension 3072 does not match the dimension of the index 768
+
+Executing XRAY for sentence: GS PAPER II
+UPSC CIVIL SERVICES EXAMINATION
+FOUNDATIONAL CURRICULUM & STRATEGIC FRAMEWORK: POLITY, ECONOMY &
+HISTORY
+This document serves as an exhaustive, integrated reference guide explicitly structured for aspirants
+preparing for the Union Public Service Commission (UPSC) Civil Services Examination (CSE). It provides a
+high-yield analytical overview of the three paramount pillars of the core syllabus: Indian Polity &
+Governance, Economic Development, and Indian History. 
+1. INDIAN POLITY & GO
+Executing XRAY for sentence: GS PAPER II
+UPSC CIVIL SERVICES EXAMINATION
+FOUNDATIONAL CURRICULUM & STRATEGIC FRAMEWORK: POLITY, ECONOMY &
+HISTORY
+This document serves as an exhaustive, integrated reference guide explicitly structured for aspirants
+preparing for the Union Public Service Commission (UPSC) Civil Services Examination (CSE). It provides a
+high-yield analytical overview of the three paramount pillars of the core syllabus: Indian Polity &
+Governance, Economic Development, and Indian History. 
+1. INDIAN POLITY & GO
+Executing XRAY for sentence: GS PAPER II
+UPSC CIVIL SERVICES EXAMINATION
+FOUNDATIONAL CURRICULUM & STRATEGIC FRAMEWORK: POLITY, ECONOMY &
+HISTORY
+This document serves as an exhaustive, integrated reference guide explicitly structured for aspirants
+preparing for the Union Public Service Commission (UPSC) Civil Services Examination (CSE). It provides a
+high-yield analytical overview of the three paramount pillars of the core syllabus: Indian Polity &
+Governance, Economic Development, and Indian History. 
+1. INDIAN POLITY & GO
+Executing XRAY for sentence: Questions that determine the ‘babu’: A comprehensive analysis of
+India’s UPSC Civil Services Mains Examination General Studies
+Questions
+Manish∗
+23b0354@iitb.ac.in
+Department of Chemical Engineering,
+IIT Bombay
+Mumbai, Maharashtra, India
+Arnav Pandey∗
+21d180028@iitb.ac.in
+Environmental Science & Engineering
+Department, IIT Bombay
+Mumbai, Maharashtra, India
+Syaamantak Das∗
+syaamantak.das@iitb.ac.in
+Centre for Educational Technology,
+IIT Bombay
+Mumbai, Maharashtra, India
+Abstract
+The Union Public 
+Executing XRAY for sentence: A black hole is a region of spacetime where gravity is so strong that nothing can escape.
+Executing XRAY for sentence: A black hole is a region of spacetime where gravity is so strong that nothing can escape.
+Executing XRAY for sentence: Indian Polity and Governance
+Executing XRAY for sentence: {'document_id': '82198d71-986d-4f32-b4ca-f6b2a44ee0ad', 'document_type': 'txt', 'filename': 'tmpqng3yc0b.txt', 'pages': 1, 'metadata': {}, 'plain_text': '', 'markdown': '', 'tables': [], 'images': [], 'chunks': [], 'citations': [], 'language': '', 'status': 'success'}
+Executing XRAY for sentence: GS PAPER II
+UPSC CIVIL SERVICES EXAMINATION
+FOUNDATIONAL CURRICULUM & STRATEGIC FRAMEWORK: POLITY, ECONOMY &
+HISTORY
+This document serves as an exhaustive, integrated reference guide explicitly structured for aspirants
+preparing for the Union Public Service Commission (UPSC) Civil Services Examination (CSE). It provides a
+high-yield analytical overview of the three paramount pillars of the core syllabus: Indian Polity &
+Governance, Economic Development, and Indian History. 
+1. INDIAN POLITY & GO
+Executing XRAY for sentence: UPSC CSE CORE FOUNDATIONS COMPANION
+HIGH-YIELD ANALYTICAL MATRICES & INTER-PAPER CROSS-LINKING REVISION GUIDE
+This high-yield companion document functions as an explicit matching reference to the foundational core syllabus guide. It
+consolidates scattered theoretical pillars into precise thematic comparison matrices, serving as an active-recall tool for Mains
+structural layouts and Prelims trend analysis. 
+MATRIX I: CONSTITUTIONAL BALANCE & JUDICIAL EVOLUTION (POLITY - GS
+II MATCHING) 
+The chart
+Executing XRAY for sentence: 1                                                         www.visionias.in                                                                                          ©Vision IAS  
+     VISIONIAS 
+                             www.visionias.in 
+ 
+                                                                                                                                         Test Booklet Series 
+ 
+TEST BOOKLET 
+ 
+ 
+ 
+GENERAL STUDIES (P) 2026 – Test – 6344 
+Time Allowed: Two Hours              
+Executing XRAY for sentence: UPSC CSE CORE FOUNDATIONS COMPANION
+HIGH-YIELD ANALYTICAL MATRICES & INTER-PAPER CROSS-LINKING REVISION GUIDE
+This high-yield companion document functions as an explicit matching reference to the foundational core syllabus guide. It
+consolidates scattered theoretical pillars into precise thematic comparison matrices, serving as an active-recall tool for Mains
+structural layouts and Prelims trend analysis. 
+MATRIX I: CONSTITUTIONAL BALANCE & JUDICIAL EVOLUTION (POLITY - GS
+II MATCHING) 
+The chart
+Executing XRAY for sentence: Fast Testers
+Manual close testing for Google Play apps
+https://fasttesters.com  |  support@fasttesters.com
+Production Access Questionnaire
+PrepAssist
+Generated: June 27, 2026
+Production Access Questionnaire
+App Name: PrepAssist
+App URL: https://play.google.com/store/apps/details?id=com.prepassist.mobile
+Testing Period: 16 days | Testers: 12
+CLOSED TESTING
+1) How did you recruit users for your closed test? For example, did you ask friends and family, or 
+use a paid testing provider?
+We recruited 
+Executing XRAY for sentence: ABOUT THE AUTHOR
+M Laxmikanth obtained his postgraduate degree in Political Science from
+Osmania University in 1989. He is the former founder and director of an
+erstwhile coaching institute called Laxmikanth's IAS Academy, Hyderabad.
+Other books authored by him include Governance in India, Objective Indian
+Polity and Public Administration.
+ 
+ 
+ 
+M Laxmikanth
+Former Founder-Director
+Laxmikanth's IAS Academy (closed)
+Hyderabad
+McGraw Hill Education (India) Private Limited
+CHENNAI
+McGraw Hill Educa
+Executing XRAY for sentence: ABOUT THE AUTHOR
+M Laxmikanth obtained his postgraduate degree in Political Science from
+Osmania University in 1989. He is the former founder and director of an
+erstwhile coaching institute called Laxmikanth's IAS Academy, Hyderabad.
+Other books authored by him include Governance in India, Objective Indian
+Polity and Public Administration.
+ 
+ 
+ 
+M Laxmikanth
+Former Founder-Director
+Laxmikanth's IAS Academy (closed)
+Hyderabad
+McGraw Hill Education (India) Private Limited
+CHENNAI
+McGraw Hill Educa
+Executing XRAY for sentence: Download Other Pdf Click here: https://upscstudyhub.com/
+Join Telegram For Latest Update: https://t.me/hubupscstudy
+Download Other Pdf Click here: https://upscstudyhub.com/
+Join Telegram For Latest Update: https://t.me/hubupscstudy
+Key Features: 
+2.0
+Revolutionize Your UPSC Preparation with 
+Vision IAS Digital Current Affairs 2.0
+Smarter, Faster, and More Personalized Tools to Achieve Your Goals.
+Are you overwhelmed by the sheer volume of current affairs you need to 
+cover for UPSC? Vision IAS h
+Executing XRAY for sentence: GS PAPER II
+UPSC CIVIL SERVICES EXAMINATION
+FOUNDATIONAL CURRICULUM & STRATEGIC FRAMEWORK: POLITY, ECONOMY &
+HISTORY
+This document serves as an exhaustive, integrated reference guide explicitly structured for aspirants
+preparing for the Union Public Service Commission (UPSC) Civil Services Examination (CSE). It provides a
+high-yield analytical overview of the three paramount pillars of the core syllabus: Indian Polity &
+Governance, Economic Development, and Indian History. 
+1. INDIAN POLITY & GO
+Error in process-file: Engine 'paddle_static' is unavailable because dependency 'paddlepaddle' is not installed.
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 50, in xray_process_file
+    extracted_data = extract_file(temp_path, skip_ingestion=True)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/extract.py", line 22, in extract_file
+    return extract_image(file_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/parsers/image.py", line 43, in extract_image
+    ocr_engine = PaddleOCR(use_angle_cls=True, lang='en')
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/ocr.py", line 173, in __init__
+    super().__init__(**base_params)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/base.py", line 67, in __init__
+    self.paddlex_pipeline = self._create_paddlex_pipeline()
+                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/base.py", line 105, in _create_paddlex_pipeline
+    return create_pipeline(config=self._merged_paddlex_config, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/__init__.py", line 169, in create_pipeline
+    pipeline = BasePipeline.get(pipeline_name)(
+        config=config,
+    ...<6 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/utils/deps.py", line 208, in _wrapper
+    return old_init_func(self, *args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 135, in __init__
+    self._pipeline = self._create_internal_pipeline(config, self.device)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 190, in _create_internal_pipeline
+    pipeline = self._pipeline_cls(
+        config,
+    ...<6 lines>...
+        **self._init_kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/ocr/pipeline.py", line 85, in __init__
+    self.doc_preprocessor_pipeline = self.create_pipeline(
+                                     ~~~~~~~~~~~~~~~~~~~~^
+        doc_preprocessor_config
+        ^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/base.py", line 181, in create_pipeline
+    return create_pipeline(
+        config=config,
+    ...<8 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/__init__.py", line 169, in create_pipeline
+    pipeline = BasePipeline.get(pipeline_name)(
+        config=config,
+    ...<6 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/utils/deps.py", line 208, in _wrapper
+    return old_init_func(self, *args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 135, in __init__
+    self._pipeline = self._create_internal_pipeline(config, self.device)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 190, in _create_internal_pipeline
+    pipeline = self._pipeline_cls(
+        config,
+    ...<6 lines>...
+        **self._init_kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/doc_preprocessor/pipeline.py", line 78, in __init__
+    self.doc_ori_classify_model = self.create_model(doc_ori_classify_config)
+                                  ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/base.py", line 143, in create_model
+    return create_predictor(
+        model_name=config["model_name"],
+    ...<9 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/models/__init__.py", line 457, in create_predictor
+    requested_engine.ensure_environment()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/models/engines/paddle.py", line 98, in ensure_environment
+    raise RuntimeError(
+    ...<2 lines>...
+    )
+RuntimeError: Engine 'paddle_static' is unavailable because dependency 'paddlepaddle' is not installed.
+
+Error in process-file: Engine 'paddle_static' is unavailable because dependency 'paddlepaddle' is not installed.
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 50, in xray_process_file
+    extracted_data = extract_file(temp_path, skip_ingestion=True)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/extract.py", line 22, in extract_file
+    return extract_image(file_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/parsers/image.py", line 43, in extract_image
+    ocr_engine = PaddleOCR(use_angle_cls=True, lang='en')
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/ocr.py", line 173, in __init__
+    super().__init__(**base_params)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/base.py", line 67, in __init__
+    self.paddlex_pipeline = self._create_paddlex_pipeline()
+                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/base.py", line 105, in _create_paddlex_pipeline
+    return create_pipeline(config=self._merged_paddlex_config, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/__init__.py", line 169, in create_pipeline
+    pipeline = BasePipeline.get(pipeline_name)(
+        config=config,
+    ...<6 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/utils/deps.py", line 208, in _wrapper
+    return old_init_func(self, *args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 135, in __init__
+    self._pipeline = self._create_internal_pipeline(config, self.device)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 190, in _create_internal_pipeline
+    pipeline = self._pipeline_cls(
+        config,
+    ...<6 lines>...
+        **self._init_kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/ocr/pipeline.py", line 85, in __init__
+    self.doc_preprocessor_pipeline = self.create_pipeline(
+                                     ~~~~~~~~~~~~~~~~~~~~^
+        doc_preprocessor_config
+        ^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/base.py", line 181, in create_pipeline
+    return create_pipeline(
+        config=config,
+    ...<8 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/__init__.py", line 169, in create_pipeline
+    pipeline = BasePipeline.get(pipeline_name)(
+        config=config,
+    ...<6 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/utils/deps.py", line 208, in _wrapper
+    return old_init_func(self, *args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 135, in __init__
+    self._pipeline = self._create_internal_pipeline(config, self.device)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 190, in _create_internal_pipeline
+    pipeline = self._pipeline_cls(
+        config,
+    ...<6 lines>...
+        **self._init_kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/doc_preprocessor/pipeline.py", line 78, in __init__
+    self.doc_ori_classify_model = self.create_model(doc_ori_classify_config)
+                                  ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/base.py", line 143, in create_model
+    return create_predictor(
+        model_name=config["model_name"],
+    ...<9 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/models/__init__.py", line 457, in create_predictor
+    requested_engine.ensure_environment()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/models/engines/paddle.py", line 98, in ensure_environment
+    raise RuntimeError(
+    ...<2 lines>...
+    )
+RuntimeError: Engine 'paddle_static' is unavailable because dependency 'paddlepaddle' is not installed.
+
+Error in process-file: Engine 'paddle_static' is unavailable because dependency 'paddlepaddle' is not installed.
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 50, in xray_process_file
+    extracted_data = extract_file(temp_path, skip_ingestion=True)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/extract.py", line 22, in extract_file
+    return extract_image(file_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/parsers/image.py", line 43, in extract_image
+    ocr_engine = PaddleOCR(use_angle_cls=True, lang='en')
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/ocr.py", line 173, in __init__
+    super().__init__(**base_params)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/base.py", line 67, in __init__
+    self.paddlex_pipeline = self._create_paddlex_pipeline()
+                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddleocr/_pipelines/base.py", line 105, in _create_paddlex_pipeline
+    return create_pipeline(config=self._merged_paddlex_config, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/__init__.py", line 169, in create_pipeline
+    pipeline = BasePipeline.get(pipeline_name)(
+        config=config,
+    ...<6 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/utils/deps.py", line 208, in _wrapper
+    return old_init_func(self, *args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 135, in __init__
+    self._pipeline = self._create_internal_pipeline(config, self.device)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 190, in _create_internal_pipeline
+    pipeline = self._pipeline_cls(
+        config,
+    ...<6 lines>...
+        **self._init_kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/ocr/pipeline.py", line 85, in __init__
+    self.doc_preprocessor_pipeline = self.create_pipeline(
+                                     ~~~~~~~~~~~~~~~~~~~~^
+        doc_preprocessor_config
+        ^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/base.py", line 181, in create_pipeline
+    return create_pipeline(
+        config=config,
+    ...<8 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/__init__.py", line 169, in create_pipeline
+    pipeline = BasePipeline.get(pipeline_name)(
+        config=config,
+    ...<6 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/utils/deps.py", line 208, in _wrapper
+    return old_init_func(self, *args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 135, in __init__
+    self._pipeline = self._create_internal_pipeline(config, self.device)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/_parallel.py", line 190, in _create_internal_pipeline
+    pipeline = self._pipeline_cls(
+        config,
+    ...<6 lines>...
+        **self._init_kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/doc_preprocessor/pipeline.py", line 78, in __init__
+    self.doc_ori_classify_model = self.create_model(doc_ori_classify_config)
+                                  ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/pipelines/base.py", line 143, in create_model
+    return create_predictor(
+        model_name=config["model_name"],
+    ...<9 lines>...
+        **kwargs,
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/models/__init__.py", line 457, in create_predictor
+    requested_engine.ensure_environment()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/paddlex/inference/models/engines/paddle.py", line 98, in ensure_environment
+    raise RuntimeError(
+    ...<2 lines>...
+    )
+RuntimeError: Engine 'paddle_static' is unavailable because dependency 'paddlepaddle' is not installed.
+
+Executing XRAY for sentence: Download Other Pdf Click here: https://upscstudyhub.com/
+Join Telegram For Latest Update: https://t.me/hubupscstudy
+Download Other Pdf Click here: https://upscstudyhub.com/
+Join Telegram For Latest Update: https://t.me/hubupscstudy
+Key Features: 
+2.0
+Revolutionize Your UPSC Preparation with 
+Vision IAS Digital Current Affairs 2.0
+Smarter, Faster, and More Personalized Tools to Achieve Your Goals.
+Are you overwhelmed by the sheer volume of current affairs you need to 
+cover for UPSC? Vision IAS h
+Executing XRAY for sentence: Introduction:
+Quote to use: Dr, B. R. Ambedkar famously stated that the Constitution of India has been
+framed after "ransacking all the known Constititions of the world "
+ Core Idea: It is not a blind copy The framers adopted the best features from various nations
+and modified them to suit India's unique socio-economic and geographical conditions
+1. Government of India Act, 1935 (The Structural Blueprint)
+Almost 75% of the Constitution rs derrved from here
+Federal Scheme: Distribution of powers 
+Executing XRAY for sentence: Introduction:
+Quote to use: Dr, B. R. Ambedkar famously stated that the Constitution of India has been
+framed after "ransacking all the known Constititions of the world "
+ Core Idea: It is not a blind copy The framers adopted the best features from various nations
+and modified them to suit India's unique socio-economic and geographical conditions
+1. Government of India Act, 1935 (The Structural Blueprint)
+Almost 75% of the Constitution rs derrved from here
+Federal Scheme: Distribution of powers 
+Executing XRAY for sentence: Introduction:
+Quote to use: Dr, B. R. Ambedkar famously stated that the Constitution of India has been
+framed after "ransacking all the known Constititions of the world "
+ Core Idea: It is not a blind copy The framers adopted the best features from various nations
+and modified them to suit India's unique socio-economic and geographical conditions
+1. Government of India Act, 1935 (The Structural Blueprint)
+Almost 75% of the Constitution rs derrved from here
+Federal Scheme: Distribution of powers 

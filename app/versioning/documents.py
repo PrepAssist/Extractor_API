@@ -1,0 +1,1 @@
+DOCUMENT_SCHEMA = "1.0"
