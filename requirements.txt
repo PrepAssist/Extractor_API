@@ -93,7 +93,7 @@ opentelemetry-semantic-conventions==0.62b1
 opt-einsum==3.3.0
 packaging==26.2
 paddleocr==3.7.0
-paddlepaddle==2.6.1
+paddlepaddle==3.3.1
 paddlex==3.7.2
 pandas==2.3.3
 pillow==11.3.0
