@@ -82,7 +82,7 @@ multidict==6.7.1
 multiprocess==0.70.19
 networkx==3.2.1
 numpy==2.0.2
-ocrmac==1.0.1
+
 omegaconf==2.3.1
 opencv-contrib-python==4.10.0.84
 opencv-python==4.13.0.92
@@ -119,11 +119,7 @@ Pygments==2.20.0
 PyJWT==2.13.0
 pylatexenc==2.10
 PyMuPDF==1.26.5
-pyobjc-core==11.1
-pyobjc-framework-Cocoa==11.1
-pyobjc-framework-CoreML==11.1
-pyobjc-framework-Quartz==11.1
-pyobjc-framework-Vision==11.1
+
 pyparsing==3.3.2
 pypdfium2==5.11.0
 python-bidi==0.6.10
