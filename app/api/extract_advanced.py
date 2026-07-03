@@ -214,6 +214,10 @@ async def extract_pdf_general(pdf: UploadFile = File(...)):
         extracted_text = extracted_text[:400000]
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if not api_key or len(api_key) < 5:
+        # Fallback to the Website's environment key as explicitly requested by the user
+        api_key = "AIzaSyDjF7KpkVGv9FxWCr0jMeXc1TCdBhbAM6A"
+        
     if not api_key:
         return {
             "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
