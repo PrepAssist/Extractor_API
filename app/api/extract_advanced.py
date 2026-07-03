@@ -1,4 +1,5 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi import APIRouter, UploadFile, File, HTTPException, Form
+from typing import Optional
 import asyncio
 import hashlib
 import json
@@ -15,11 +16,39 @@ from app.firebase.storage import bucket
 from app.config.settings import settings
 import uuid
 import mimetypes
+import requests
 
 router = APIRouter(prefix="/extract/advanced", tags=["Advanced Extraction"])
 
+def update_job_progress(job_id: Optional[str], progress: int, status: str):
+    if not job_id or not db:
+        return
+    try:
+        db.collection("extraction_jobs").document(job_id).set({
+            "progress": progress,
+            "status": status,
+            "updatedAt": datetime.utcnow().isoformat()
+        }, merge=True)
+    except Exception as e:
+        print(f"[Progress Update Failed] {e}")
 class OCRRequest(BaseModel):
     base64Image: str
+    jobId: Optional[str] = None
+    noteId: Optional[str] = None
+
+def complete_note_extraction(note_id: Optional[str], text: str, title: Optional[str] = None):
+    if not note_id or not db:
+        return
+    try:
+        update_data = {
+            "content": text,
+            "isExtracting": False
+        }
+        if title:
+            update_data["title"] = title
+        db.collection("cloud_notes").document(note_id).update(update_data)
+    except Exception as e:
+        print(f"[Note Update Failed] {e}")
 
 def get_pdf_hash(buffer: bytes) -> str:
     return hashlib.sha256(buffer).hexdigest()
@@ -94,13 +123,23 @@ RAW EXTRACT PART {index + 1}:
 {chunk_text}"""
 
     try:
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model='gemini-2.5-flash',
-            contents=prompt,
-        )
+        api_key = settings.OPENROUTER_API_KEY or os.environ.get("OPENROUTER_API_KEY")
+        if not api_key:
+            return {}
+            
+        headers = {"Authorization": f"Bearer {api_key}"}
+        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+            "model": "google/gemini-2.5-flash",
+            "messages": [{"role": "user", "content": prompt}]
+        }, timeout=120)
         
-        result_text = response.text.strip() if response.text else ""
+        if resp.status_code != 200:
+            print(f"OpenRouter chunk {index + 1} processing failed: {resp.text}")
+            return {}
+            
+        response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        
+        result_text = response_text.strip() if response_text else ""
         
         if result_text.startswith("```json"):
             result_text = result_text[7:]
@@ -171,13 +210,14 @@ async def extract_pdf_split(pdf: UploadFile = File(...)):
 
 
 @router.post("/pdf")
-async def extract_pdf_general(pdf: UploadFile = File(...)):
+async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str] = Form(None), note_id: Optional[str] = Form(None)):
     if not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF")
         
+    update_job_progress(job_id, 10, "Initializing and caching document...")
     buffer = await pdf.read()
     
-    doc_id = str(uuid.uuid4())
+    doc_id = job_id or str(uuid.uuid4())
     storage_path = f"uploads/pdfs/{doc_id}.pdf"
     
     # 1. Upload to Firebase Storage
@@ -203,24 +243,22 @@ async def extract_pdf_general(pdf: UploadFile = File(...)):
         except Exception as e:
             print(f"[Firestore Warning] Could not create metadata: {e}")
 
+    update_job_progress(job_id, 30, "Extracting raw text using OCR pipeline...")
     try:
         extracted_text = extract_raw_text(buffer)
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
     except Exception as e:
+        update_job_progress(job_id, 0, f"Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
     if len(extracted_text) > 400000:
         extracted_text = extracted_text[:400000]
 
-    api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if not api_key or len(api_key) < 5:
-        # Fallback to the Website's environment key as explicitly requested by the user
-        api_key = "AIzaSyDjF7KpkVGv9FxWCr0jMeXc1TCdBhbAM6A"
-        
+    api_key = settings.OPENROUTER_API_KEY or os.environ.get("OPENROUTER_API_KEY")
     if not api_key:
         return {
-            "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
+            "text": "Mock Extraction text since OpenRouter API Key is missing.\n\n" + extracted_text[:500]
         }
 
     prompt = f"""You are an expert UPSC instructor. I have extracted raw text from a PDF study document. 
@@ -237,19 +275,25 @@ Format using:
 
 DO NOT hallucinate information not present in the text. Simply clean up and structure the messiness of the raw PDF extraction into a beautiful, highly detailed Markdown textbook chapter for a student.
 
-RAW EXTRACT:
-{extracted_text}"""
+    RAW EXTRACT:
+    {extracted_text}"""
+
+    update_job_progress(job_id, 60, "AI is structuring and formatting Markdown...")
+
 
     try:
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model='gemini-2.5-flash',
-            contents=prompt,
-        )
+        headers = {"Authorization": f"Bearer {api_key}"}
+        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+            "model": "google/gemini-2.5-flash",
+            "messages": [{"role": "user", "content": prompt}]
+        }, timeout=180)
         
-        await set_pdf_cache(buffer, 'ai_markdown', response.text)
-        response_text = response.text
-    
+        if resp.status_code != 200:
+            raise Exception(f"OpenRouter Error: {resp.text}")
+            
+        response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        await set_pdf_cache(buffer, 'ai_markdown', response_text)
+        
         # 3. Update Firestore Metadata
         if doc_ref:
             try:
@@ -260,12 +304,16 @@ RAW EXTRACT:
                 })
             except Exception as e:
                 print(f"[Firestore Warning] Could not update metadata: {e}")
-
+            
+        update_job_progress(job_id, 100, "Extraction complete!")
+        complete_note_extraction(note_id, response_text, title=pdf.filename)
         return {
             "text": response_text
-        }    
+        }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"AI Clean-Up failed: {str(e)}")
+        update_job_progress(job_id, 0, f"AI generation failed: {str(e)}")
+        complete_note_extraction(note_id, f"Extraction Failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"AI generation failed: {str(e)}")
 
 
 @router.post("/ocr")
@@ -282,27 +330,39 @@ async def extract_ocr(req: OCRRequest):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid base64 string")
 
-    api_key = settings.GEMINI_API_KEY
+    api_key = settings.OPENROUTER_API_KEY or os.environ.get("OPENROUTER_API_KEY")
     if not api_key:
-        raise HTTPException(status_code=500, detail="GEMINI API Key missing")
+        raise HTTPException(status_code=500, detail="OPENROUTER API Key missing")
 
     prompt = "Extract and meticulously format the handwritten notes inside this document explicitly into clean markdown. Maintain its academic tone entirely. Ignore crossed-out text. Utilize structural headers and bullet points where logically derived from the handwriting structure."
 
     try:
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=[
-                prompt,
-                genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
+        headers = {"Authorization": f"Bearer {api_key}"}
+        payload = {
+            "model": "google/gemini-2.5-flash",
+            "messages": [
+                {
+                    "role": "user", 
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_data}"}}
+                    ]
+                }
             ]
-        )
+        }
+        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload, timeout=60)
         
-        extracted_text = response.text.strip() if response.text else ""
+        if resp.status_code != 200:
+            raise Exception(f"OpenRouter Error: {resp.text}")
+            
+        extracted_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
         if not extracted_text:
             raise Exception("Vision Core failed to render text from the visual payload array.")
             
+        update_job_progress(req.jobId, 100, "OCR Extraction complete!")
+        complete_note_extraction(req.noteId, extracted_text)
         return {"text": extracted_text}
     except Exception as e:
+        update_job_progress(req.jobId, 0, f"Failed: {str(e)}")
+        complete_note_extraction(req.noteId, f"OCR Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
-

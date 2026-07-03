@@ -7,12 +7,16 @@ from google import genai
 from google.genai import types as genai_types
 from app.auth.guards import require_permission
 from app.auth.scopes import Scope
-from app.api.extract_advanced import extract_raw_text
+from app.api.extract_advanced import extract_raw_text, update_job_progress, complete_note_extraction
+from typing import Optional
+from app.config.settings import settings
 
 router = APIRouter(prefix="/extract", tags=["URL Scraper"])
 
 class UrlExtractRequest(BaseModel):
     url: str
+    jobId: Optional[str] = None
+    noteId: Optional[str] = None
 
 def strip_markdown_symbols(text: str) -> str:
     # Basic cleaning
@@ -27,11 +31,11 @@ async def extract_url_content(req: UrlExtractRequest):
     if not url or not url.startswith("http"):
         raise HTTPException(status_code=400, detail="Invalid URL prefix.")
         
-    google_key = os.environ.get("GEMINI_API_KEY")
-    if not google_key:
-        raise HTTPException(status_code=500, detail="Google API Key missing.")
+    api_key = settings.OPENROUTER_API_KEY or os.environ.get("OPENROUTER_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=500, detail="OpenRouter API Key missing.")
         
-    client = genai.Client(api_key=google_key)
+    headers = {"Authorization": f"Bearer {api_key}"}
     
     # 1. Handle PDFs directly
     if url.lower().endswith(".pdf"):
@@ -53,13 +57,21 @@ STRICT RULES:
 SOURCE TEXT:
 {raw_text[:40000]}"""
         
-        ai_resp = client.models.generate_content(
-            model='gemini-2.5-flash',
-            contents=prompt
-        )
+        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+            "model": "google/gemini-2.5-flash",
+            "messages": [{"role": "user", "content": prompt}]
+        }, timeout=120)
+        
+        if resp.status_code != 200:
+             raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
+             
+        response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        
+        update_job_progress(req.jobId, 100, "URL PDF Extraction complete!")
+        complete_note_extraction(req.noteId, strip_markdown_symbols(response_text), url.split('/')[-1] or "Extracted PDF")
         
         return {
-            "text": strip_markdown_symbols(ai_resp.text),
+            "text": strip_markdown_symbols(response_text),
             "pageTitle": url.split('/')[-1] or "Extracted PDF"
         }
         
@@ -112,16 +124,24 @@ STRICT RULES:
 SOURCE TEXT:
 {source_text[:40000]}"""
 
-    ai_resp = client.models.generate_content(
-        model='gemini-2.5-flash',
-        contents=prompt
-    )
+    resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+        "model": "google/gemini-2.5-flash",
+        "messages": [{"role": "user", "content": prompt}]
+    }, timeout=120)
+    
+    if resp.status_code != 200:
+         raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
+         
+    response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
     
     page_title = "Extracted Article"
     if isinstance(items, list) and len(items) > 0:
         page_title = items[0].get("metadata", {}).get("title") or page_title
         
+    update_job_progress(req.jobId, 100, "URL Extraction complete!")
+    complete_note_extraction(req.noteId, strip_markdown_symbols(response_text), page_title)
+        
     return {
-        "text": strip_markdown_symbols(ai_resp.text),
+        "text": strip_markdown_symbols(response_text),
         "pageTitle": page_title
     }

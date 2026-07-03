@@ -9,6 +9,7 @@ import fitz  # PyMuPDF
 
 from app.auth.guards import require_permission
 from app.auth.scopes import Scope
+from app.api.extract_advanced import update_job_progress
 
 router = APIRouter(tags=["quiz"])
 
@@ -16,14 +17,18 @@ router = APIRouter(tags=["quiz"])
 async def process_pdf(
     file: Optional[UploadFile] = File(None),
     pdfBase64: Optional[str] = Form(None),
-    language: Optional[str] = Form("English")
+    language: Optional[str] = Form("English"),
+    job_id: Optional[str] = Form(None)
 ):
     print(f"=== Starting PDF Quiz Processing ===")
     print(f"Language requested: {language}")
     
     if not file and not pdfBase64:
         print("ERROR: No PDF file or base64 provided.")
+        update_job_progress(job_id, 0, "No PDF provided")
         raise HTTPException(status_code=400, detail="No PDF provided")
+        
+    update_job_progress(job_id, 10, "Uploading document to server...")
 
     pdf_bytes = b""
     if file:
@@ -37,10 +42,12 @@ async def process_pdf(
 
     if not pdf_bytes:
         print("ERROR: PDF bytes are empty.")
+        update_job_progress(job_id, 0, "Empty PDF provided")
         raise HTTPException(status_code=400, detail="Empty PDF provided")
 
     # Extract text natively
     print("Opening PDF with fitz (PyMuPDF)...")
+    update_job_progress(job_id, 30, "Extracting text natively from PDF...")
     try:
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         text_content = ""
@@ -53,14 +60,17 @@ async def process_pdf(
 
     if not text_content.strip():
         print("ERROR: Extracted text is empty.")
+        update_job_progress(job_id, 0, "PDF has no extractable text")
         raise HTTPException(status_code=400, detail="PDF has no extractable text. Please provide a text-based PDF.")
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
         print("ERROR: 500: Google API key not found in environment")
+        update_job_progress(job_id, 0, "API Key Missing")
         raise HTTPException(status_code=500, detail="Google API key not found in environment")
         
     client = genai.Client(api_key=api_key)
+    update_job_progress(job_id, 50, "Generating quiz questions from extracted text...")
 
     prompt_template = """You are an expert AI quiz generator.
 Analyze the following text extracted from a PDF and generate an array of Multiple Choice Questions (MCQs).
@@ -255,13 +265,16 @@ TEXT CONTENT CHUNK:
                 if len(all_questions) >= 100:
                     break
         if len(all_questions) == 0:
+            update_job_progress(job_id, 0, "Failed to extract questions.")
             raise ValueError("Failed to extract any questions from the chunks.")
             
         print(f"Successfully generated {len(all_questions)} total questions.")
         
+        update_job_progress(job_id, 100, "Quiz extraction complete!")
         return {"results": all_questions}
     except Exception as e:
         print("Gemini Parsing Error:", str(e))
+        update_job_progress(job_id, 0, f"Extraction failed: {str(e)}")
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Failed to generate quiz from PDF content. Error: {str(e)}")
@@ -271,7 +284,120 @@ from pydantic import BaseModel
 class ProcessPdfJsonRequest(BaseModel):
     pdfBase64: str
     language: str = "English"
+    job_id: Optional[str] = None
 
 @router.post("/process-pdf-json", dependencies=[Depends(require_permission(Scope.QUIZ_USE))])
 async def process_pdf_json(req: ProcessPdfJsonRequest):
-    return await process_pdf(None, req.pdfBase64, req.language)
+    return await process_pdf(None, req.pdfBase64, req.language, req.job_id)
+
+class GenerateAiRequest(BaseModel):
+    topic: str
+    difficulty: str
+    numQuestions: int = 10
+    language: str = "English"
+    job_id: Optional[str] = None
+
+@router.post("/generate-ai", dependencies=[Depends(require_permission(Scope.QUIZ_USE))])
+async def generate_ai(req: GenerateAiRequest):
+    if not req.topic or not req.difficulty:
+        update_job_progress(req.job_id, 0, "Missing topic or difficulty")
+        raise HTTPException(status_code=400, detail="Missing topic or difficulty.")
+
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if not api_key:
+        update_job_progress(req.job_id, 0, "API Key Missing")
+        raise HTTPException(status_code=500, detail="Google API key not found in environment")
+
+    client = genai.Client(api_key=api_key)
+    update_job_progress(req.job_id, 20, f"Initializing AI generation for {req.topic}...")
+
+    difficulty_rules = {
+        "Beginner": "Focus on factual, straightforward one-liner questions testing direct knowledge of the given topic.",
+        "Medium": "Include a mix of analytical questions and fundamental concepts. You may include 2-statement based questions occasionally.",
+        "Advanced": "Simulate exact UPSC Civil Services standard deep analytical questions. The majority MUST be multi-statement assertion reasoning questions requiring high conceptual clarity."
+    }
+
+    rule = difficulty_rules.get(req.difficulty, difficulty_rules["Medium"])
+    
+    import asyncio
+    import json
+    
+    all_questions = []
+    # To generate numQuestions, we'll batch them in chunks of 5
+    batch_size = 5
+    num_batches = (req.numQuestions + batch_size - 1) // batch_size
+    
+    async def generate_batch(batch_idx, count):
+        prompt = f"""You are a strict UPSC Civil Services Prelims examiner. 
+        Topic: "{req.topic}"
+        Difficulty: "{req.difficulty}"
+
+        Generate EXACTLY {count} unique and highly accurate multiple-choice questions natively focused on the provided Topic at the exact specified Difficulty.
+        IMPORTANT: The actual question text, the 4 options, and the detailed explanation MUST be generated strictly in {req.language}. However, the JSON structural keys (like "questionText", "options") MUST remain in English to prevent parsing crashes.
+        
+        DIFFICULTY RULES:
+        {rule}
+        
+        MANDATORY INSTRUCTIONS:
+        1. DO NOT invent fake facts. Use established historical, political, geographic, or economic UPSC syllabus data perfectly.
+        2. Preserve statement formatting perfectly using explicit '\\n' characters inside the 'questionText' JSON string if writing multi-statement questions.
+        3. Generate EXACTLY 4 options for each question (ids: "a", "b", "c", "d").
+        4. Provide a deeply detailed, highly analytical explanation for WHY the answer is correct and why the other options are logically incorrect. Focus on UPSC Syllabus context.
+
+        JSON SCHEMA FORMAT:
+        [
+          {{
+             "questionText": "Question text here... \\n1. Statement 1\\n2. Statement 2",
+             "options": [{{"id": "a", "text": "Option text strictly"}}, {{"id": "b", "text": "Option text strictly"}}, {{"id": "c", "text": "Option text strictly"}}, {{"id": "d", "text": "Option text strictly"}}],
+             "correctOptionId": "a", 
+             "explanation": "A deeply detailed analytical explanation analyzing the logic behind the correct answer."
+          }}
+        ]
+        
+        OUTPUT ONLY VALID JSON. STRICTLY NO MARKDOWN CONVERSATION OR BACKTICKS OUTSIDE THE ARRAY!"""
+        
+        try:
+            response = client.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=prompt,
+                config=genai.types.GenerateContentConfig(
+                    temperature=0.9,
+                ),
+            )
+            raw_text = response.text.strip() if response.text else "[]"
+            import re
+            cleaned_text = re.sub(r'^```json\s*', '', raw_text)
+            cleaned_text = re.sub(r'\s*```$', '', cleaned_text)
+            
+            try:
+                data = json.loads(cleaned_text)
+                return data
+            except json.JSONDecodeError:
+                return []
+        except Exception as e:
+            print(f"Batch {batch_idx} generation failed:", str(e))
+            return []
+
+    update_job_progress(req.job_id, 40, f"Generating {req.numQuestions} questions concurrently...")
+    
+    tasks = []
+    for i in range(num_batches):
+        count = req.numQuestions - (i * batch_size)
+        if count > batch_size:
+            count = batch_size
+        tasks.append(generate_batch(i, count))
+        
+    results = await asyncio.gather(*tasks)
+    
+    update_job_progress(req.job_id, 80, "Formatting extracted questions...")
+    for res in results:
+        if isinstance(res, list):
+            for q in res:
+                all_questions.append(q)
+                
+    if not all_questions:
+        update_job_progress(req.job_id, 0, "AI Engine failed to generate questions.")
+        raise HTTPException(status_code=500, detail="Failed to generate AI questions. Parsing engine crashed natively.")
+        
+    update_job_progress(req.job_id, 100, f"Successfully generated {len(all_questions)} questions!")
+    return {"results": all_questions[:req.numQuestions]}
