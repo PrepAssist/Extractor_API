@@ -1,13 +1,15 @@
 import time
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 from datetime import datetime
 import uuid
 import json
+import asyncio
 
 from app.firebase.firestore import db
 from app.auth.dependencies import get_current_user
+from app.api.vectorize import process_vectorize_note
 
 router = APIRouter(prefix="/notes", tags=["Notes"])
 
@@ -167,7 +169,7 @@ async def get_notes(user_id: str, is_staged: Optional[bool] = None):
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/")
-async def save_note(note: CloudNoteBase):
+async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
     try:
         note_id = note.id or f"local_{uuid.uuid4().hex}"
         
@@ -202,8 +204,9 @@ async def save_note(note: CloudNoteBase):
         
         db.collection("cloud_notes").document(note_id).set(final_note)
         
-        # Note: We could trigger the Pinecone vectorize worker here via a Celery/Background task in the future.
-        # But for now, returning the ID is sufficient.
+        # Trigger background Pinecone vectorization task
+        background_tasks.add_task(process_vectorize_note, note_id)
+        
         return {"id": note_id, "updates": active_updates}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
