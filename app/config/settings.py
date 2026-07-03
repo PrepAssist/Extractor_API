@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings
+from typing import Optional
 
 
 class Settings(BaseSettings):
@@ -13,11 +14,13 @@ class Settings(BaseSettings):
 
     GEMINI_API_KEY: str
 
+    GOOGLE_APPLICATION_CREDENTIALS: str = "./firebase-service-account.json"
+    FIREBASE_SERVICE_ACCOUNT_JSON: Optional[str] = None
+    FIREBASE_PROJECT_ID: str = "upsc-prep-assist"
+
     PINECONE_API_KEY: str
 
     PINECONE_INDEX: str
-
-    FIREBASE_PROJECT_ID: str = ""
 
     GCS_BUCKET: str = ""
 
