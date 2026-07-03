@@ -11,6 +11,7 @@ from datetime import datetime
 from pydantic import BaseModel
 
 from app.firebase.firestore import db
+from app.config.settings import settings
 
 router = APIRouter(prefix="/extract/advanced", tags=["Advanced Extraction"])
 
@@ -136,7 +137,7 @@ async def extract_pdf_split(pdf: UploadFile = File(...)):
     for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH):
         text_chunks.append(extracted_text[i : i + MAX_CHUNK_LENGTH])
 
-    api_key = os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    api_key = settings.GEMINI_API_KEY
     if not api_key:
         return {
             "chunks": {
@@ -188,7 +189,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...)):
     if len(extracted_text) > 400000:
         extracted_text = extracted_text[:400000]
 
-    api_key = os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    api_key = settings.GEMINI_API_KEY
     if not api_key:
         return {
             "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
@@ -240,7 +241,7 @@ async def extract_ocr(req: OCRRequest):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid base64 string")
 
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    api_key = settings.GEMINI_API_KEY
     if not api_key:
         raise HTTPException(status_code=500, detail="GEMINI API Key missing")
 
