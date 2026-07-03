@@ -11,7 +11,10 @@ from datetime import datetime
 from pydantic import BaseModel
 
 from app.firebase.firestore import db
+from app.firebase.storage import bucket
 from app.config.settings import settings
+import uuid
+import mimetypes
 
 router = APIRouter(prefix="/extract/advanced", tags=["Advanced Extraction"])
 
@@ -173,6 +176,32 @@ async def extract_pdf_general(pdf: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="File must be a PDF")
         
     buffer = await pdf.read()
+    
+    doc_id = str(uuid.uuid4())
+    storage_path = f"uploads/pdfs/{doc_id}.pdf"
+    
+    # 1. Upload to Firebase Storage
+    if bucket:
+        try:
+            blob = bucket.blob(storage_path)
+            blob.upload_from_string(buffer, content_type="application/pdf")
+        except Exception as e:
+            print(f"[Storage Warning] Could not upload to Firebase Storage: {e}")
+            
+    # 2. Create Firestore Metadata
+    doc_ref = None
+    if db:
+        try:
+            doc_ref = db.collection("documents").document(doc_id)
+            doc_ref.set({
+                "documentId": doc_id,
+                "filename": pdf.filename,
+                "storagePath": storage_path,
+                "status": "extracting",
+                "createdAt": datetime.utcnow()
+            })
+        except Exception as e:
+            print(f"[Firestore Warning] Could not create metadata: {e}")
 
     extracted_text = await get_pdf_cache(buffer, 'raw_text')
     
@@ -218,11 +247,24 @@ RAW EXTRACT:
             model='gemini-2.5-flash',
             contents=prompt,
         )
-        result_text = response.text.strip() if response.text else ""
         
-        await set_pdf_cache(buffer, 'ai_markdown', result_text)
-        return {"text": result_text}
-        
+        await set_pdf_cache(buffer, 'ai_markdown', response.text)
+        response_text = response.text
+    
+        # 3. Update Firestore Metadata
+        if doc_ref:
+            try:
+                doc_ref.update({
+                    "status": "completed",
+                    "extractedTextLength": len(response_text),
+                    "completedAt": datetime.utcnow()
+                })
+            except Exception as e:
+                print(f"[Firestore Warning] Could not update metadata: {e}")
+
+        return {
+            "text": response_text
+        }    
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI Clean-Up failed: {str(e)}")
 
