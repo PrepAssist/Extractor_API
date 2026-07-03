@@ -242,3 +242,76 @@ async def check_updates(req: CheckUpdatesRequest):
         return {"updates": updates}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+class MergeUpdatesRequest(BaseModel):
+    existingContent: str
+    updates: List[Dict[str, Any]]
+
+@router.post("/merge-updates")
+async def merge_updates(req: MergeUpdatesRequest):
+    try:
+        import os
+        import httpx
+        import markdown
+        import re
+
+        if not req.existingContent or not req.updates:
+            raise HTTPException(status_code=400, detail="Missing required notes or updates array.")
+
+        api_key = os.environ.get("OPENROUTER_API_KEY")
+        if not api_key:
+            raise Exception("Missing OpenRouter API Key natively.")
+
+        updates_string = "\n\n".join(
+            [f"Update {i+1} ({u.get('date', 'Recent')} - {u.get('source', 'News')}): {u.get('title', '')}\n{u.get('excerpt', u.get('content', ''))}" 
+             for i, u in enumerate(req.updates)]
+        )
+
+        prompt = f"""You are a hyper-intelligent UPSC Civil Services exam mentor specializing exclusively in synthesizing robust conceptual structures.
+
+Your objective is to seamlessly MERGE and SUMMARIZE new global current affairs updates strictly into the user's existing core Notes, explicitly retaining all foundational information securely.
+
+### Existing Core Notes:
+{req.existingContent}
+
+### Newly Detected Constraints (Global Updates):
+{updates_string}
+
+INSTRUCTIONS:
+1. Meticulously synthesize all provided updates (Global News & Vault Data) into the existing notes.
+2. If the existing notes have logical sections (e.g., ### Headers), interweave new updates into their corresponding sections based on context.
+3. If an update introduces a new dimension, create a professional "### Contemporary Context" or specific sub-header to house it.
+4. Prioritize factual density and academic depth; bold key terms and use clean bullet points for readability.
+5. Ensure the final document flows as a single, cohesive, and deeply exhaustive study manual.
+6. Explicitly retain the student's original foundational information; do not summarize the original notes away.
+7. OUTPUT STRICTLY THE RAW MARKDOWN TEXT. NO INTRODUCTIONS, NO CODE BLOCKS, NO CONVERSATIONAL CHATTER. DO NOT add any 'Sources Integrated' or footer section at the end."""
+
+        async with httpx.AsyncClient() as client:
+            res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json"
+            }, json={
+                "model": "openai/gpt-4o-mini",
+                "max_tokens": 3500,
+                "temperature": 0.3,
+                "messages": [{"role": "user", "content": prompt}]
+            }, timeout=60.0)
+
+            if res.status_code != 200:
+                raise Exception(f"OpenRouter processing API failed gracefully. HTTP {res.status_code}")
+
+            ai_data = res.json()
+            merged_markdown = ai_data.get("choices", [{}])[0].get("message", {}).get("content", "")
+
+            # Auto-strip accidental nested markdown wrappings explicitly
+            merged_markdown = re.sub(r'^```[a-z]*\s*', '', merged_markdown, flags=re.IGNORECASE)
+            merged_markdown = re.sub(r'```$', '', merged_markdown).strip()
+
+            # Convert markdown -> HTML natively so it is always stored as consistent HTML in Firebase
+            merged_text_html = markdown.markdown(merged_markdown, extensions=['extra', 'nl2br'])
+
+            return {"mergedText": merged_text_html}
+
+    except Exception as e:
+        print("AI Target Merge Pipeline Crash:", e)
+        raise HTTPException(status_code=500, detail=str(e))
