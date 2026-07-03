@@ -33,6 +33,9 @@ app.include_router(url_scraper.router, prefix="/api")
 app.include_router(quiz.router, prefix="/quiz")
 app.include_router(xray.router, prefix="/xray")
 
+from app.api.notes import router as notes_router
+app.include_router(notes_router, prefix="/api")
+
 from app.api.admin import router as admin_router
 app.include_router(admin_router, prefix="/admin")
 

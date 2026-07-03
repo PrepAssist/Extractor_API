@@ -1,0 +1,241 @@
+import time
+from fastapi import APIRouter, HTTPException, Depends
+from typing import List, Optional, Dict, Any
+from pydantic import BaseModel
+from datetime import datetime
+import uuid
+import json
+
+from app.firebase.firestore import db
+from app.auth.dependencies import get_current_user
+
+router = APIRouter(prefix="/notes", tags=["Notes"])
+
+# Pydantic Models
+class UpdatePayload(BaseModel):
+    title: str
+    source: str
+    date: str
+    excerpt: str
+    imageUrl: Optional[str] = None
+    id: str
+    content: Optional[str] = None
+
+class MergedSource(BaseModel):
+    title: str
+    source: str
+    date: str
+    excerpt: Optional[str] = None
+    content: Optional[str] = None
+    imageUrl: Optional[str] = None
+
+class CloudNoteBase(BaseModel):
+    id: Optional[str] = None
+    userId: str
+    title: str
+    subject: str
+    categoryType: str
+    type: str
+    content: str
+    fileUrl: Optional[str] = None
+    sourceUrl: Optional[str] = None
+    tags: Optional[List[str]] = []
+    hasUpdates: Optional[bool] = False
+    updatesList: Optional[List[UpdatePayload]] = []
+    fileSizeBytes: Optional[int] = None
+    createdAt: Optional[int] = None
+    disableUpdates: Optional[bool] = False
+    ignoredUpdateIds: Optional[List[str]] = []
+    isStarred: Optional[bool] = False
+    lastSyncDate: Optional[int] = None
+    lastRAGSyncDate: Optional[int] = None
+    isStaged: Optional[bool] = False
+    mergedSources: Optional[List[MergedSource]] = []
+
+class CheckUpdatesRequest(BaseModel):
+    tags: List[str]
+    currentNoteId: Optional[str] = None
+    currentContent: Optional[str] = None
+    ignoredUpdateIds: Optional[List[str]] = []
+
+def run_check_topic_updates(tags: List[str], currentNoteId: str = None, currentContent: str = None, ignoredUpdateIds: List[str] = None) -> List[dict]:
+    if not tags:
+        return []
+        
+    ignoredUpdateIds = ignoredUpdateIds or []
+    
+    # Normalize tags
+    lower_tags = [t.lstrip('#').lower().strip() for t in tags if t.strip()]
+    if not lower_tags:
+        return []
+    
+    if len(lower_tags) > 10:
+        lower_tags = lower_tags[:10]
+
+    # Query Firestore
+    affairs_ref = db.collection('current_affairs')
+    notes_ref = db.collection('cloud_notes')
+    
+    # In Firestore python SDK, array_contains_any takes a list
+    affairs_query = affairs_ref.where("tags", "array_contains_any", lower_tags).stream()
+    notes_query = notes_ref.where("tags", "array_contains_any", lower_tags).stream()
+    
+    updates = []
+    MATCH_THRESHOLD = 0.50
+    
+    for doc in affairs_query:
+        if doc.id in ignoredUpdateIds:
+            continue
+        data = doc.to_dict()
+        
+        doc_tags = [t.lstrip('#').lower().strip() for t in data.get('tags', []) if t.strip()]
+        
+        match_count = sum(1 for tag in lower_tags if tag in doc_tags)
+        match_percentage = match_count / len(lower_tags)
+        
+        if match_percentage >= MATCH_THRESHOLD:
+            updates.append({
+                "title": data.get('title') or "Target Synchronization Node",
+                "source": data.get('source') or data.get('sourceType') or "Daily Global DB",
+                "date": data.get('publishDate') or data.get('publishedDate') or datetime.utcnow().strftime('%Y-%m-%d'),
+                "excerpt": data.get('content', '')[:300] + "..." if data.get('content') else "Additional synchronization parameters mapped securely.",
+                "imageUrl": data.get('imageUrl') or data.get('fileUrl'),
+                "id": doc.id
+            })
+
+    for doc in notes_query:
+        if doc.id in ignoredUpdateIds:
+            continue
+        data = doc.to_dict()
+        
+        if data.get('isStaged') is True:
+            doc_tags = [t.lstrip('#').lower().strip() for t in data.get('tags', []) if t.strip()]
+            
+            match_count = sum(1 for tag in lower_tags if tag in doc_tags)
+            match_percentage = match_count / len(lower_tags)
+            
+            # Identical content check
+            is_identical_content = False
+            if currentContent and data.get('content'):
+                # Basic cleanup
+                clean_current = currentContent.replace('\n', '').replace(' ', '')[:100]
+                clean_doc = data.get('content').replace('\n', '').replace(' ', '')[:100]
+                if clean_current == clean_doc and len(clean_current) > 20:
+                    is_identical_content = True
+            
+            if match_percentage >= MATCH_THRESHOLD and doc.id != currentNoteId and not is_identical_content:
+                created_at = data.get('createdAt')
+                if created_at:
+                    # Handle both epoch ms and seconds (just basic heuristic for date)
+                    if created_at > 9999999999: # ms
+                        date_str = datetime.utcfromtimestamp(created_at/1000).strftime('%Y-%m-%d')
+                    else:
+                        date_str = datetime.utcfromtimestamp(created_at).strftime('%Y-%m-%d')
+                else:
+                    date_str = datetime.utcnow().strftime('%Y-%m-%d')
+
+                updates.append({
+                    "title": data.get('title') or "Raw Note",
+                    "source": f"Raw Notes - {data.get('source') or data.get('title') or 'User Upload'}",
+                    "date": date_str,
+                    "excerpt": data.get('content', '')[:300] + "..." if data.get('content') else "Mapping new database matrix intelligence.",
+                    "imageUrl": data.get('fileUrl') or data.get('imageUrl'),
+                    "id": doc.id
+                })
+
+    return updates[:50]
+
+
+@router.get("/")
+async def get_notes(user_id: str, is_staged: Optional[bool] = None):
+    try:
+        query = db.collection("cloud_notes").where("userId", "==", user_id)
+        if is_staged is not None:
+            query = query.where("isStaged", "==", is_staged)
+            
+        docs = query.stream()
+        notes = []
+        for doc in docs:
+            note_data = doc.to_dict()
+            note_data['id'] = doc.id
+            notes.append(note_data)
+            
+        # Sort desc by createdAt
+        notes.sort(key=lambda x: x.get('createdAt', 0), reverse=True)
+        return notes
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/")
+async def save_note(note: CloudNoteBase):
+    try:
+        note_id = note.id or f"local_{uuid.uuid4().hex}"
+        
+        normalized_tags = [t.lstrip('#').lower().strip() for t in (note.tags or []) if t.strip()]
+        
+        active_updates = []
+        if normalized_tags and not note.disableUpdates:
+            active_updates = run_check_topic_updates(
+                tags=normalized_tags, 
+                currentNoteId=note_id, 
+                currentContent=note.content,
+                ignoredUpdateIds=note.ignoredUpdateIds or []
+            )
+
+        current_time = int(time.time() * 1000)
+        
+        final_note = note.dict(exclude_none=True)
+        final_note.update({
+            'id': note_id,
+            'updatesList': active_updates,
+            'hasUpdates': len(active_updates) > 0,
+            'tags': normalized_tags,
+            'isStaged': note.isStaged if note.isStaged is not None else False,
+            'lastSyncDate': note.lastSyncDate or (current_time if len(active_updates) > 0 else None),
+            'lastRAGSyncDate': note.lastRAGSyncDate or (current_time if len(active_updates) > 0 else None),
+            'createdAt': note.createdAt or current_time,
+            'isVerified': False
+        })
+        
+        # Remove any lingering None values cleanly
+        final_note = {k: v for k, v in final_note.items() if v is not None}
+        
+        db.collection("cloud_notes").document(note_id).set(final_note)
+        
+        # Note: We could trigger the Pinecone vectorize worker here via a Celery/Background task in the future.
+        # But for now, returning the ID is sufficient.
+        return {"id": note_id, "updates": active_updates}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.put("/{note_id}")
+async def update_note(note_id: str, note_update: dict):
+    try:
+        doc_ref = db.collection("cloud_notes").document(note_id)
+        if not doc_ref.get().exists:
+            raise HTTPException(status_code=404, detail="Note not found")
+        doc_ref.update(note_update)
+        return {"success": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.delete("/{note_id}")
+async def delete_note(note_id: str):
+    try:
+        db.collection("cloud_notes").document(note_id).delete()
+        return {"success": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/check-updates")
+async def check_updates(req: CheckUpdatesRequest):
+    try:
+        updates = run_check_topic_updates(
+            tags=req.tags,
+            currentNoteId=req.currentNoteId,
+            currentContent=req.currentContent,
+            ignoredUpdateIds=req.ignoredUpdateIds
+        )
+        return {"updates": updates}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
