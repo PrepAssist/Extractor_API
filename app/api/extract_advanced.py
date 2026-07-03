@@ -203,22 +203,17 @@ async def extract_pdf_general(pdf: UploadFile = File(...)):
         except Exception as e:
             print(f"[Firestore Warning] Could not create metadata: {e}")
 
-    extracted_text = await get_pdf_cache(buffer, 'raw_text')
-    
-    if not extracted_text:
-        try:
-            extracted_text = extract_raw_text(buffer)
-            if not extracted_text or len(extracted_text.strip()) < 50:
-                raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
-            
-            await set_pdf_cache(buffer, 'raw_text', extracted_text)
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
+    try:
+        extracted_text = extract_raw_text(buffer)
+        if not extracted_text or len(extracted_text.strip()) < 50:
+            raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
     if len(extracted_text) > 400000:
         extracted_text = extracted_text[:400000]
 
-    api_key = settings.GEMINI_API_KEY
+    api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
         return {
             "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
