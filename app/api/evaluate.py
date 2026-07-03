@@ -39,6 +39,8 @@ async def evaluate_mains(req: EvaluateRequest):
     if req.includeCurrentAffairs:
         ragConfiguration += "\n- STRICTLY evaluate the inclusion of contemporary events, metrics, and Current Affairs related precisely to the topic over the past 12 months."
 
+    answer_text_section = f'**Essay Answer Text:**\n{req.answerText}\n' if req.answerText else ''
+    
     base_prompt = f"""You are an expert UPSC essay examiner with 20+ years of experience.
 {'First, carefully TRANSCRIBE the handwritten essay in the image.' if req.imageBase64 else ''}
 Evaluate the essay written for UPSC Mains examination based on the {'transcribed text' if req.imageBase64 else 'provided text'}.
@@ -46,8 +48,7 @@ Evaluate the essay written for UPSC Mains examination based on the {'transcribed
 **Question Context / Topic:** {req.questionContext or "General Essay/Answer"}
 **Target Word Limit:** {req.wordLimit} words. Please penalize in the detailed feedback if the answer significantly exceeds or falls short of this limit.
 
-{f'**Essay Answer Text:**\\n{req.answerText}\\n' if req.answerText else ''}
-
+{answer_text_section}
 **IMPORTANT RAG / METRIC EVALUATION CONSTRAINTS:**{ragConfiguration}
 
 Please provide a comprehensive evaluation in the following JSON format (respond ONLY with valid JSON, no markdown or extra text):
