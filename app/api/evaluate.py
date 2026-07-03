@@ -9,6 +9,10 @@ from google.genai import types
 
 from app.auth.guards import require_permission
 from app.auth.scopes import Scope
+from app.api.extract_advanced import update_job_progress
+from datetime import datetime
+from app.config.settings import settings
+import requests
 
 router = APIRouter(tags=["evaluate"])
 
@@ -19,6 +23,7 @@ class EvaluateRequest(BaseModel):
     wordLimit: int = 250
     includeNotes: bool = False
     includeCurrentAffairs: bool = False
+    jobId: Optional[str] = None
 
 @router.post("/evaluate", dependencies=[Depends(require_permission(Scope.EVALUATE_USE))])
 async def evaluate_mains(req: EvaluateRequest):
@@ -27,11 +32,13 @@ async def evaluate_mains(req: EvaluateRequest):
 
 
 
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    api_key = settings.OPENROUTER_API_KEY or os.environ.get("OPENROUTER_API_KEY")
     if not api_key:
-        raise HTTPException(status_code=500, detail="Google API key not found in environment")
+        update_job_progress(req.jobId, 0, "API key missing")
+        raise HTTPException(status_code=500, detail="OpenRouter API key not found in environment")
         
-    client = genai.Client(api_key=api_key)
+    update_job_progress(req.jobId, 25, "Preparing AI examiner context...")
+    headers = {"Authorization": f"Bearer {api_key}"}
 
     ragConfiguration = ""
     if req.includeNotes:
@@ -71,48 +78,52 @@ Please provide a comprehensive evaluation in the following JSON format (respond 
   }}
 }}"""
 
-    contents = [base_prompt]
+    contents = [{"type": "text", "text": base_prompt}]
 
     if req.imageBase64:
         import base64
-        base64_data = req.imageBase64
-        mime_type = "image/jpeg"
-        
-        match = re.match(r'^data:(image/[a-zA-Z+]+);base64,(.+)$', req.imageBase64)
-        if match:
-            mime_type = match.group(1)
-            base64_data = match.group(2)
-        elif ";base64," in req.imageBase64:
-            parts = req.imageBase64.split(";base64,")
-            mime_type = parts[0].split(":")[1]
-            base64_data = parts[1]
-            
-        image_bytes = base64.b64decode(base64_data)
+        update_job_progress(req.jobId, 50, "Uploading image to Vision AI...")
+        try:
+            if "," in req.imageBase64:
+                b64_data = req.imageBase64.split(",")[1]
+            else:
+                b64_data = req.imageBase64
+            image_bytes = base64.b64decode(b64_data)
+        except Exception as e:
+            update_job_progress(req.jobId, 0, f"Image decoding failed: {str(e)}")
+            raise HTTPException(status_code=400, detail="Invalid base64 image format.")
         
         contents.append(
-            types.Part.from_bytes(
-                data=image_bytes,
-                mime_type=mime_type
-            )
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"}}
         )
-        
+    else:
+        update_job_progress(req.jobId, 50, "Passing text to Assessment Engine...")
+
+    update_job_progress(req.jobId, 75, "AI is evaluating against UPSC metrics...")
     try:
-        response = client.models.generate_content(
-            model='gemini-2.5-flash',
-            contents=contents,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json"
-            )
-        )
-        result_text = response.text.strip() if response.text else "{}"
+        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+            "model": "google/gemini-2.5-flash",
+            "messages": [{"role": "user", "content": contents}]
+        }, timeout=120)
+        
+        if resp.status_code != 200:
+             raise Exception(f"OpenRouter Error: {resp.text}")
+             
+        response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        
+        raw_text = response_text.strip() if response_text else "{}"
         
         # In case the model wrapped it in markdown json block
-        result_text = re.sub(r'^```json\s*', '', result_text)
-        result_text = re.sub(r'\s*```$', '', result_text)
-        
-        return json.loads(result_text)
-        
+        cleaned_text = re.sub(r'^```json\s*', '', raw_text)
+        cleaned_text = re.sub(r'\s*```$', '', cleaned_text)
+        try:
+            eval_data = json.loads(cleaned_text)
+            update_job_progress(req.jobId, 100, "Evaluation complete!")
+            return eval_data
+        except json.JSONDecodeError as je:
+            update_job_progress(req.jobId, 0, "AI returned invalid response format.")
+            raise HTTPException(status_code=500, detail=f"Failed to parse AI evaluation JSON. Raw Output: {cleaned_text}")
+
     except Exception as e:
-        import logging
-        logging.error(f"Evaluation Error: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to evaluate the answer.")
+        update_job_progress(req.jobId, 0, f"Evaluation execution failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Evaluation execution failed: {str(e)}")
