@@ -6,6 +6,7 @@ from typing import Optional, List, Dict, Any
 from google import genai
 from google.genai import types as genai_types
 import fitz  # PyMuPDF
+import json_repair
 
 from app.auth.guards import require_permission
 from app.auth.scopes import Scope
