@@ -151,20 +151,20 @@ def run_check_topic_updates(tags: List[str], currentNoteId: str = None, currentC
 @router.get("/")
 async def get_notes(user_id: str, is_staged: Optional[bool] = None):
     try:
-        query = db.collection("cloud_notes").where("userId", "==", user_id)
-        if is_staged is not None:
-            query = query.where("isStaged", "==", is_staged)
-            
-        docs = query.stream()
-        notes = []
-        for doc in docs:
-            note_data = doc.to_dict()
-            note_data['id'] = doc.id
-            notes.append(note_data)
-            
-        # Sort desc by createdAt
-        notes.sort(key=lambda x: x.get('createdAt', 0), reverse=True)
-        return notes
+        def _fetch():
+            query = db.collection("cloud_notes").where("userId", "==", user_id)
+            if is_staged is not None:
+                query = query.where("isStaged", "==", is_staged)
+            docs = query.stream()
+            notes = []
+            for doc in docs:
+                note_data = doc.to_dict()
+                note_data['id'] = doc.id
+                notes.append(note_data)
+            notes.sort(key=lambda x: x.get('createdAt', 0), reverse=True)
+            return notes
+
+        return await asyncio.to_thread(_fetch)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -177,16 +177,26 @@ async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
         
         active_updates = []
         if normalized_tags and not note.disableUpdates:
-            active_updates = run_check_topic_updates(
-                tags=normalized_tags, 
-                currentNoteId=note_id, 
-                currentContent=note.content,
-                ignoredUpdateIds=note.ignoredUpdateIds or []
+            active_updates = await asyncio.to_thread(
+                run_check_topic_updates,
+                normalized_tags,
+                note_id,
+                note.content,
+                note.ignoredUpdateIds or []
             )
 
         current_time = int(time.time() * 1000)
         
         final_note = note.dict(exclude_none=True)
+
+        # Firestore hard limit is 1MB per document.
+        # Truncate content to 900KB to ensure it always fits.
+        MAX_CONTENT_BYTES = 900_000
+        content_bytes = final_note.get("content", "").encode("utf-8")
+        if len(content_bytes) > MAX_CONTENT_BYTES:
+            final_note["content"] = content_bytes[:MAX_CONTENT_BYTES].decode("utf-8", errors="ignore")
+            print(f"[Note {note_id}] Content truncated from {len(content_bytes)} to {MAX_CONTENT_BYTES} bytes for Firestore.")
+
         final_note.update({
             'id': note_id,
             'updatesList': active_updates,
@@ -202,7 +212,7 @@ async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
         # Remove any lingering None values cleanly
         final_note = {k: v for k, v in final_note.items() if v is not None}
         
-        db.collection("cloud_notes").document(note_id).set(final_note)
+        await asyncio.to_thread(lambda: db.collection("cloud_notes").document(note_id).set(final_note))
         
         # Trigger background Pinecone vectorization task
         background_tasks.add_task(process_vectorize_note, note_id)
@@ -214,10 +224,12 @@ async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
 @router.put("/{note_id}")
 async def update_note(note_id: str, note_update: dict):
     try:
-        doc_ref = db.collection("cloud_notes").document(note_id)
-        if not doc_ref.get().exists:
-            raise HTTPException(status_code=404, detail="Note not found")
-        doc_ref.update(note_update)
+        def _update():
+            doc_ref = db.collection("cloud_notes").document(note_id)
+            if not doc_ref.get().exists:
+                raise Exception("Note not found")
+            doc_ref.update(note_update)
+        await asyncio.to_thread(_update)
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -225,7 +237,7 @@ async def update_note(note_id: str, note_update: dict):
 @router.delete("/{note_id}")
 async def delete_note(note_id: str):
     try:
-        db.collection("cloud_notes").document(note_id).delete()
+        await asyncio.to_thread(lambda: db.collection("cloud_notes").document(note_id).delete())
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -233,11 +245,12 @@ async def delete_note(note_id: str):
 @router.post("/check-updates")
 async def check_updates(req: CheckUpdatesRequest):
     try:
-        updates = run_check_topic_updates(
-            tags=req.tags,
-            currentNoteId=req.currentNoteId,
-            currentContent=req.currentContent,
-            ignoredUpdateIds=req.ignoredUpdateIds
+        updates = await asyncio.to_thread(
+            run_check_topic_updates,
+            req.tags,
+            req.currentNoteId,
+            req.currentContent,
+            req.ignoredUpdateIds
         )
         return {"updates": updates}
     except Exception as e:

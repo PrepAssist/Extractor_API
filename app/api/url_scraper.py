@@ -57,15 +57,16 @@ STRICT RULES:
 SOURCE TEXT:
 {raw_text[:40000]}"""
         
-        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
-            "model": "google/gemini-2.5-flash",
-            "messages": [{"role": "user", "content": prompt}]
-        }, timeout=120)
-        
-        if resp.status_code != 200:
-             raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
-             
-        response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        async with httpx.AsyncClient() as http_client:
+            resp = await http_client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+                "model": "google/gemini-2.5-flash",
+                "messages": [{"role": "user", "content": prompt}]
+            }, timeout=120.0)
+            
+            if resp.status_code != 200:
+                 raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
+                 
+            response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
         
         update_job_progress(req.jobId, 100, "URL PDF Extraction complete!")
         complete_note_extraction(req.noteId, strip_markdown_symbols(response_text), url.split('/')[-1] or "Extracted PDF")
@@ -124,18 +125,19 @@ STRICT RULES:
 SOURCE TEXT:
 {source_text[:40000]}"""
 
-    resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
-        "model": "google/gemini-2.5-flash",
-        "messages": [{"role": "user", "content": prompt}]
-    }, timeout=120)
-    
-    if resp.status_code != 200:
-         raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
-         
-    response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+    async with httpx.AsyncClient() as http_client:
+        resp = await http_client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+            "model": "google/gemini-2.5-flash",
+            "messages": [{"role": "user", "content": prompt}]
+        }, timeout=120.0)
+        
+        if resp.status_code != 200:
+             raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
+             
+        response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
     
     page_title = "Extracted Article"
-    if isinstance(items, list) and len(items) > 0:
+    if 'items' in locals() and isinstance(items, list) and len(items) > 0:
         page_title = items[0].get("metadata", {}).get("title") or page_title
         
     update_job_progress(req.jobId, 100, "URL Extraction complete!")

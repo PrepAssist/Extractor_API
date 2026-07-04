@@ -12,7 +12,7 @@ from app.auth.scopes import Scope
 from app.api.extract_advanced import update_job_progress
 from datetime import datetime
 from app.config.settings import settings
-import requests
+import httpx
 
 router = APIRouter(tags=["evaluate"])
 
@@ -101,15 +101,16 @@ Please provide a comprehensive evaluation in the following JSON format (respond 
 
     update_job_progress(req.jobId, 75, "AI is evaluating against UPSC metrics...")
     try:
-        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
-            "model": "google/gemini-2.5-flash",
-            "messages": [{"role": "user", "content": contents}]
-        }, timeout=120)
-        
-        if resp.status_code != 200:
-             raise Exception(f"OpenRouter Error: {resp.text}")
-             
-        response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+        async with httpx.AsyncClient() as http_client:
+            resp = await http_client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
+                "model": "google/gemini-2.5-flash",
+                "messages": [{"role": "user", "content": contents}]
+            }, timeout=120.0)
+            
+            if resp.status_code != 200:
+                 raise Exception(f"OpenRouter Error: {resp.text}")
+                 
+            response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
         
         raw_text = response_text.strip() if response_text else "{}"
         
