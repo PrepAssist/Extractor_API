@@ -70,8 +70,9 @@ async def get_pdf_cache(buffer: bytes, cache_type: str):
     doc_id = f"{hash_str}_{cache_type}"
     
     try:
-        doc_ref = db.collection('global_pdf_cache').document(doc_id)
-        doc = doc_ref.get()
+        def _get():
+            return db.collection('global_pdf_cache').document(doc_id).get()
+        doc = await asyncio.to_thread(_get)
         if doc.exists:
             print(f"[PDF CACHE HIT] Successfully retrieved cached {cache_type} data for PDF {hash_str[:8]}...")
             return doc.to_dict().get('payload')
@@ -90,84 +91,121 @@ async def set_pdf_cache(buffer: bytes, cache_type: str, payload: dict | str):
     doc_id = f"{hash_str}_{cache_type}"
     
     try:
-        doc_ref = db.collection('global_pdf_cache').document(doc_id)
-        doc_ref.set({
-            'hash': hash_str,
-            'type': cache_type,
-            'payload': payload,
-            'createdAt': datetime.utcnow()
-        })
+        def _set():
+            db.collection('global_pdf_cache').document(doc_id).set({
+                'hash': hash_str,
+                'type': cache_type,
+                'payload': payload,
+                'createdAt': datetime.utcnow()
+            })
+        await asyncio.to_thread(_set)
         print(f"[PDF CACHE WRITE] Successfully cached {cache_type} data for PDF {hash_str[:8]}...")
     except Exception as e:
         print(f"[PDF CACHE ERROR] Failed to write to global cache: {e}")
 
 
+try:
+    import json_repair as _json_repair
+    _HAS_JSON_REPAIR = True
+except ImportError:
+    _HAS_JSON_REPAIR = False
+
+
 async def process_chunk(chunk_text: str, index: int, api_key: str):
-    prompt = f"""You are an expert UPSC instructor and data extraction AI.
-I have extracted raw text from PART {index + 1} of a massive PDF study document.
-Your job is to read this specific text chunk and automatically categorize all relevant information into the following Core Subjects:
-"Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology".
+    # Keep each chunk small so Gemini output doesn't get truncated mid-JSON
+    # 25K chars produces ~6-8K token responses — safely within the 8192 token output limit
+    prompt = f"""You are an expert UPSC instructor. Classify this PDF extract into UPSC subjects.
 
-CRITICAL INSTRUCTION: DO NOT summarize the content into short key points. You MUST retain all the comprehensive paragraphs, detailed explanations, and factual depths natively present in the text. 
-Convert the messy raw text into fully comprehensive, highly detailed readable textbook-style notes for each subject.
+ALLOWED SUBJECTS (use EXACT keys): "Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology"
 
-Rules:
-1. For each piece of information, classify it into ONE of those subjects.
-2. Group all facts belonging to the same subject together.
-3. For each subject that has data, write a beautifully detailed Markdown study note retaining the full original context and paragraphs. Format using # Main Headers, ## Sub-Topics, and **Bold** keywords. Do NOT reduce everything to tiny bullet points.
-4. Output your response strictly as a valid JSON object. DO NOT output markdown code blocks wrapping the JSON. Just output raw JSON.
-5. The JSON keys MUST be exactly from the allowed subjects list. If a subject has no relevant data in this specific text chunk, do not include that key.
-6. The JSON values MUST be the formatted Markdown strings.
+RULES:
+1. Output ONLY a raw JSON object — no markdown fences, no backticks, no explanation.
+2. Keys MUST be from the allowed subjects list above.
+3. Values MUST be detailed Markdown study notes preserving all facts from the original text.
+4. Omit subjects with no relevant data.
+5. Keep Markdown values concise — use bullet points where appropriate to avoid token overflow.
 
-RAW EXTRACT PART {index + 1}:
-{chunk_text}"""
+RAW TEXT PART {index + 1}:
+{chunk_text}
+
+OUTPUT (raw JSON only):"""
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model='gemini-2.5-flash',
-            contents=prompt,
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=prompt,
+                config=genai_types.GenerateContentConfig(
+                    max_output_tokens=8192,
+                )
+            ),
+            timeout=60.0
         )
         
         result_text = response.text.strip() if response.text else ""
         
-        if result_text.startswith("```json"):
-            result_text = result_text[7:]
-        if result_text.startswith("```"):
-            result_text = result_text[3:]
-        if result_text.endswith("```"):
-            result_text = result_text[:-3]
-            
-        return json.loads(result_text.strip())
+        # Strip any markdown code fences Gemini adds despite instructions
+        import re
+        result_text = re.sub(r'^```(?:json)?\s*', '', result_text)
+        result_text = re.sub(r'\s*```$', '', result_text).strip()
+
+        # Use json_repair to handle invalid JSON (unescaped chars, trailing commas, etc.)
+        if _HAS_JSON_REPAIR:
+            parsed = _json_repair.loads(result_text)
+        else:
+            parsed = json.loads(result_text)
+
+        if isinstance(parsed, dict):
+            return parsed
+        print(f"Chunk {index + 1} returned non-dict: {type(parsed)}")
+        return {}
+    except asyncio.TimeoutError:
+        print(f"Chunk {index + 1} TIMED OUT after 60s")
+        return {}
     except Exception as e:
-        print(f"Chunk {index + 1} processing failed: {e}")
+        print(f"Chunk {index + 1} processing failed: {type(e).__name__}: {e}")
         return {}
 
 
 @router.post("/pdf-split")
-async def extract_pdf_split(pdf: UploadFile = File(...)):
+async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] = Form(None)):
     if not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF")
-        
+
+    update_job_progress(job_id, 5, "Uploading and reading PDF...")
     buffer = await pdf.read()
 
+    update_job_progress(job_id, 10, "Extracting raw text from PDF...")
     extracted_text = await get_pdf_cache(buffer, 'raw_text')
     
     if not extracted_text:
         try:
-            extracted_text = extract_raw_text(buffer)
+            extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
             if not extracted_text or len(extracted_text.strip()) < 50:
+                update_job_progress(job_id, 0, "No readable text found in PDF.")
                 raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
             
             await set_pdf_cache(buffer, 'raw_text', extracted_text)
+        except HTTPException:
+            raise
         except Exception as e:
+            update_job_progress(job_id, 0, f"Text extraction failed: {str(e)}")
             raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
-    # Parallel Chunk Engine
-    MAX_CHUNK_LENGTH = 50000
-    text_chunks = []
-    for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH):
-        text_chunks.append(extracted_text[i : i + MAX_CHUNK_LENGTH])
+    # Cap at 20 chunks — sample evenly across the full document so we always
+    # cover the beginning, middle and end rather than just the first 20 sections.
+    MAX_CHUNKS = 20
+    MAX_CHUNK_LENGTH = 25_000  # 25K chars → safe JSON output within 8192 token limit
+    raw_chunks = [extracted_text[i : i + MAX_CHUNK_LENGTH]
+                  for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH)]
+
+    if len(raw_chunks) > MAX_CHUNKS:
+        step = len(raw_chunks) / MAX_CHUNKS
+        text_chunks = [raw_chunks[int(i * step)] for i in range(MAX_CHUNKS)]
+        print(f"PDF has {len(raw_chunks)} chunks — sampling {MAX_CHUNKS} evenly.")
+    else:
+        text_chunks = raw_chunks
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
@@ -178,13 +216,29 @@ async def extract_pdf_split(pdf: UploadFile = File(...)):
             }
         }
 
-    print(f"Processing {len(text_chunks)} chunks in parallel...")
-    tasks = [process_chunk(chunk, i, api_key) for i, chunk in enumerate(text_chunks)]
-    results = await asyncio.gather(*tasks)
+    # Process in batches of 5. Emit real progress after each batch.
+    # Progress range: 15% → 90% distributed across all batches.
+    BATCH_SIZE = 5
+    total_batches = (len(text_chunks) + BATCH_SIZE - 1) // BATCH_SIZE
+    results = []
+    print(f"Processing {len(text_chunks)} chunks in {total_batches} batches of {BATCH_SIZE}...")
+
+    for batch_num, batch_start in enumerate(range(0, len(text_chunks), BATCH_SIZE)):
+        batch = text_chunks[batch_start : batch_start + BATCH_SIZE]
+        batch_tasks = [process_chunk(chunk, batch_start + i, api_key) for i, chunk in enumerate(batch)]
+        batch_results = await asyncio.gather(*batch_tasks)
+        results.extend(batch_results)
+
+        # Real progress: 15% start → 90% at last batch
+        batch_progress = 15 + int(((batch_num + 1) / total_batches) * 75)
+        update_job_progress(job_id, batch_progress, f"Processing subject categories... ({batch_num + 1}/{total_batches} batches)")
+        print(f"  Completed batch {batch_num + 1}/{total_batches} → {batch_progress}%")
 
     # Matrix Merging
     merged_chunks = {}
     for chunk_obj in results:
+        if not chunk_obj:
+            continue
         for subject, content in chunk_obj.items():
             if isinstance(content, str) and len(content.strip()) > 10:
                 if subject not in merged_chunks:
@@ -193,8 +247,10 @@ async def extract_pdf_split(pdf: UploadFile = File(...)):
                     merged_chunks[subject] += "\n\n" + content
 
     if not merged_chunks:
+        update_job_progress(job_id, 0, "AI could not extract subject categories from this document.")
         raise HTTPException(status_code=500, detail="AI failed to extract any relevant subject categories from the document.")
 
+    update_job_progress(job_id, 100, "Extraction complete!")
     await set_pdf_cache(buffer, 'ai_split', merged_chunks)
     return {"chunks": merged_chunks}
 
@@ -213,8 +269,10 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     # 1. Upload to Firebase Storage
     if bucket:
         try:
-            blob = bucket.blob(storage_path)
-            blob.upload_from_string(buffer, content_type="application/pdf")
+            def _upload():
+                blob = bucket.blob(storage_path)
+                blob.upload_from_string(buffer, content_type="application/pdf")
+            await asyncio.to_thread(_upload)
         except Exception as e:
             print(f"[Storage Warning] Could not upload to Firebase Storage: {e}")
             
@@ -222,28 +280,38 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     doc_ref = None
     if db:
         try:
-            doc_ref = db.collection("documents").document(doc_id)
-            doc_ref.set({
-                "documentId": doc_id,
-                "filename": pdf.filename,
-                "storagePath": storage_path,
-                "status": "extracting",
-                "createdAt": datetime.utcnow()
-            })
+            def _create_doc():
+                doc_ref = db.collection("documents").document(doc_id)
+                doc_ref.set({
+                    "documentId": doc_id,
+                    "filename": pdf.filename,
+                    "storagePath": storage_path,
+                    "status": "extracting",
+                    "createdAt": datetime.utcnow()
+                })
+            await asyncio.to_thread(_create_doc)
         except Exception as e:
             print(f"[Firestore Warning] Could not create metadata: {e}")
 
     update_job_progress(job_id, 30, "Extracting raw text using OCR pipeline...")
     try:
-        extracted_text = extract_raw_text(buffer)
+        extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
     except Exception as e:
         update_job_progress(job_id, 0, f"Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
-    if len(extracted_text) > 400000:
-        extracted_text = extracted_text[:400000]
+    # Smart sampling: cap at 150K chars sampled evenly across the full document.
+    # Sending 400K chars to Gemini takes 10+ minutes. 150K is enough for rich notes.
+    MAX_SAMPLE_CHARS = 150_000
+    SECTION_SIZE = 15_000
+    if len(extracted_text) > MAX_SAMPLE_CHARS:
+        total_sections = MAX_SAMPLE_CHARS // SECTION_SIZE
+        step = len(extracted_text) / total_sections
+        sections = [extracted_text[int(i * step):int(i * step) + SECTION_SIZE] for i in range(total_sections)]
+        extracted_text = "\n\n---\n\n".join(sections)
+        print(f"[extract_pdf_general] Sampled 150K chars from full document.")
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
@@ -272,25 +340,17 @@ RAW EXTRACT:
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model='gemini-2.5-flash',
-            contents=prompt,
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=prompt,
+            ),
+            timeout=90.0
         )
         
         await set_pdf_cache(buffer, 'ai_markdown', response.text)
         response_text = response.text
     
-        # 3. Update Firestore Metadata
-        if doc_ref:
-            try:
-                doc_ref.update({
-                    "status": "completed",
-                    "extractedTextLength": len(response_text),
-                    "completedAt": datetime.utcnow()
-                })
-            except Exception as e:
-                print(f"[Firestore Warning] Could not update metadata: {e}")
-
         update_job_progress(job_id, 100, "Extraction complete!")
         complete_note_extraction(note_id, response_text, title=pdf.filename)
         return {
@@ -324,7 +384,7 @@ async def extract_ocr(req: OCRRequest):
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
+        response = await client.aio.models.generate_content(
             model="gemini-2.5-flash",
             contents=[
                 prompt,
