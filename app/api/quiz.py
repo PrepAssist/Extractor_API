@@ -232,16 +232,16 @@ TEXT CONTENT CHUNK:
                                     formatted_opts.append({"id": letters[i], "text": str(opt_text)[:150]})
                             formatted_q["options"] = formatted_opts
                             
-                            if len(formatted_q["correctOptionId"]) > 1:
+                            if isinstance(formatted_q["correctOptionId"], str) and len(formatted_q["correctOptionId"]) > 1:
                                 for opt in formatted_opts:
-                                    if opt["text"].lower().startswith(formatted_q["correctOptionId"][:2]) or formatted_q["correctOptionId"] in opt["text"].lower():
+                                    if isinstance(opt["text"], str) and (opt["text"].lower().startswith(formatted_q["correctOptionId"][:2]) or formatted_q["correctOptionId"] in opt["text"].lower()):
                                         formatted_q["correctOptionId"] = opt["id"]
                                         break
                         
-                        if formatted_q["correctOptionId"].endswith(")"):
+                        if isinstance(formatted_q["correctOptionId"], str) and formatted_q["correctOptionId"].endswith(")"):
                             formatted_q["correctOptionId"] = formatted_q["correctOptionId"][0]
                             
-                        if len(formatted_q["correctOptionId"]) > 1 and len(formatted_q["options"]) > 0:
+                        if isinstance(formatted_q["correctOptionId"], str) and len(formatted_q["correctOptionId"]) > 1 and len(formatted_q["options"]) > 0:
                             formatted_q["correctOptionId"] = formatted_q["options"][0]["id"]
                             
                         chunk_questions.append(formatted_q)
