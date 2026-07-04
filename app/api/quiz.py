@@ -250,9 +250,9 @@ TEXT CONTENT CHUNK:
                 return []
 
         async def run_batches(chunk_list, progress_start, progress_end):
-            """Process chunks in batches of 5, emitting real Firestore progress."""
+            """Process chunks in batches of 10, emitting real Firestore progress."""
             results_all = []
-            BATCH_SIZE = 5
+            BATCH_SIZE = 10
             n_batches = (len(chunk_list) + BATCH_SIZE - 1) // BATCH_SIZE
             for batch_num, batch_start in enumerate(range(0, len(chunk_list), BATCH_SIZE)):
                 batch = chunk_list[batch_start : batch_start + BATCH_SIZE]
@@ -266,23 +266,13 @@ TEXT CONTENT CHUNK:
             return results_all
 
         total_chunks = len(chunks)
-        print(f"Processing {total_chunks} chunks in batches of 5 — target {MIN_QUESTIONS}-{MAX_QUESTIONS} questions...")
+        print(f"Processing {total_chunks} chunks in batches of 10...")
 
-        # --- PASS 1: process all 10 chunks (30% → 85%) ---
-        all_questions = await run_batches(chunks, progress_start=30, progress_end=85)
+        # --- PASS 1: process all 10 chunks (30% → 95%) ---
+        all_questions = await run_batches(chunks, progress_start=30, progress_end=95)
         print(f"Pass 1 complete: {len(all_questions)} questions")
 
-        # --- PASS 2: if still < 100, retry with offset sections (85% → 95%) ---
-        if len(all_questions) < MIN_QUESTIONS:
-            print(f"Only {len(all_questions)} questions — running offset retry pass...")
-            update_job_progress(job_id, 85, f"Need more questions ({len(all_questions)}/100). Running extra pass...")
-            retry_text = sample_text(text_content, num_sections=10, offset=7_500)
-            retry_chunks = [retry_text[i:i+chunk_size] for i in range(0, len(retry_text), chunk_size)]
-            retry_questions = await run_batches(retry_chunks, progress_start=85, progress_end=95)
-            all_questions.extend(retry_questions)
-            print(f"After retry: {len(all_questions)} questions")
-
-        # Enforce 100 minimum / 150 maximum
+        # Enforce minimum / maximum
         if len(all_questions) == 0:
             update_job_progress(job_id, 0, "Failed to extract questions.")
             raise ValueError("Failed to extract any questions from the PDF.")
