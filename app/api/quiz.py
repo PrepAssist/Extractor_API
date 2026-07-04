@@ -174,7 +174,6 @@ TEXT CONTENT CHUNK:
 """,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=list[QuestionSchema],
                         temperature=0.2,
                         candidate_count=1,
                         system_instruction="You are a strict UPSC examiner. Extract EXACTLY 15 high-quality multiple choice questions. YOU MUST OUTPUT A VALID JSON ARRAY OF OBJECTS.",
@@ -256,7 +255,9 @@ TEXT CONTENT CHUNK:
                         chunk_questions.append(formatted_q)
                 return chunk_questions
             except Exception as chunk_ex:
+                import traceback
                 print(f"Chunk {idx + 1} failed: {chunk_ex}")
+                traceback.print_exc()
                 return []
 
         async def run_batches(chunk_list, progress_start, progress_end):
