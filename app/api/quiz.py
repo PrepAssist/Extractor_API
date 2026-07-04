@@ -144,6 +144,111 @@ TEXT CONTENT CHUNK:
 
         import asyncio
 
+        async def process_chunk(idx, chunk):
+            try:
+                response = client.models.generate_content(
+                    model='gemini-2.5-flash',
+                    contents=f"""
+CRITICAL: YOU MUST GENERATE EXACTLY 15 QUESTIONS — no fewer, no more.
+CRITICAL: YOU MUST INCLUDE A DETAILED "explanation" FIELD FOR EVERY SINGLE QUESTION.
+
+You MUST output ONLY a raw JSON array with exactly this structure for each question:
+[
+  {{
+    "subject": "Topic name",
+    "questionText": "The actual question?",
+    "options": [
+      {{"id": "a", "text": "First option"}},
+      {{"id": "b", "text": "Second option"}},
+      {{"id": "c", "text": "Third option"}},
+      {{"id": "d", "text": "Fourth option"}}
+    ],
+    "correctOptionId": "a",
+    "explanation": "Detailed explanation of why the answer is correct."
+  }}
+]
+
+TEXT CONTENT CHUNK:
+{chunk}
+""",
+                    config=genai_types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=list[QuestionSchema],
+                        temperature=0.2,
+                        candidate_count=1,
+                        system_instruction="You are a strict UPSC examiner. Extract EXACTLY 15 high-quality multiple choice questions. YOU MUST OUTPUT A VALID JSON ARRAY OF OBJECTS.",
+                        safety_settings=[
+                            genai_types.SafetySetting(
+                                category="HARM_CATEGORY_HATE_SPEECH",
+                                threshold="BLOCK_NONE",
+                            ),
+                            genai_types.SafetySetting(
+                                category="HARM_CATEGORY_HARASSMENT",
+                                threshold="BLOCK_NONE",
+                            ),
+                            genai_types.SafetySetting(
+                                category="HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                                threshold="BLOCK_NONE",
+                            ),
+                            genai_types.SafetySetting(
+                                category="HARM_CATEGORY_DANGEROUS_CONTENT",
+                                threshold="BLOCK_NONE",
+                            ),
+                        ]
+                    )
+                )
+                
+                raw_results = json_repair.loads(response.text.strip())
+                
+                if isinstance(raw_results, dict) and "results" in raw_results:
+                    raw_results = raw_results["results"]
+                    
+                if isinstance(raw_results, dict) and "questions" in raw_results:
+                    raw_results = raw_results["questions"]
+                    
+                chunk_questions = []
+                if isinstance(raw_results, list):
+                    for q in raw_results:
+                        if not isinstance(q, dict):
+                            continue
+                            
+                        formatted_q = {
+                            "subject": q.get("subject", "General"),
+                            "questionText": q.get("questionText") or q.get("question") or q.get("text", "Missing Question"),
+                            "options": [],
+                            "correctOptionId": str(q.get("correctOptionId") or q.get("correct") or q.get("answer", "a")).strip().lower(),
+                            "explanation": q.get("explanation") or q.get("reason", "No explanation provided.")
+                        }
+                        
+                        options_list = q.get("options", [])
+                        if options_list and isinstance(options_list[0], dict):
+                            formatted_q["options"] = [{"id": str(o.get("id", "a")).lower(), "text": str(o.get("text", ""))[:150]} for o in options_list]
+                        elif options_list and isinstance(options_list[0], str):
+                            formatted_opts = []
+                            letters = ['a', 'b', 'c', 'd', 'e', 'f']
+                            for i, opt_text in enumerate(options_list):
+                                if i < len(letters):
+                                    formatted_opts.append({"id": letters[i], "text": str(opt_text)[:150]})
+                            formatted_q["options"] = formatted_opts
+                            
+                            if len(formatted_q["correctOptionId"]) > 1:
+                                for opt in formatted_opts:
+                                    if opt["text"].lower().startswith(formatted_q["correctOptionId"][:2]) or formatted_q["correctOptionId"] in opt["text"].lower():
+                                        formatted_q["correctOptionId"] = opt["id"]
+                                        break
+                        
+                        if formatted_q["correctOptionId"].endswith(")"):
+                            formatted_q["correctOptionId"] = formatted_q["correctOptionId"][0]
+                            
+                        if len(formatted_q["correctOptionId"]) > 1 and len(formatted_q["options"]) > 0:
+                            formatted_q["correctOptionId"] = formatted_q["options"][0]["id"]
+                            
+                        chunk_questions.append(formatted_q)
+                return chunk_questions
+            except Exception as chunk_ex:
+                print(f"Chunk {idx + 1} failed: {chunk_ex}")
+                return []
+
         async def run_batches(chunk_list, progress_start, progress_end):
             """Process chunks in batches of 5, emitting real Firestore progress."""
             results_all = []
