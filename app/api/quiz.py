@@ -217,9 +217,18 @@ TEXT CONTENT CHUNK:
                             "subject": q.get("subject", "General"),
                             "questionText": q.get("questionText") or q.get("question") or q.get("text", "Missing Question"),
                             "options": [],
-                            "correctOptionId": str(q.get("correctOptionId") or q.get("correct") or q.get("answer", "a")).strip().lower(),
                             "explanation": q.get("explanation") or q.get("reason", "No explanation provided.")
                         }
+                        
+                        raw_correct = q.get("correctOptionId") or q.get("correct") or q.get("answer", "a")
+                        if isinstance(raw_correct, str):
+                            formatted_q["correctOptionId"] = raw_correct.strip().lower()
+                        elif isinstance(raw_correct, dict) and "id" in raw_correct:
+                            formatted_q["correctOptionId"] = str(raw_correct["id"]).strip().lower()
+                        elif isinstance(raw_correct, dict) and "text" in raw_correct:
+                            formatted_q["correctOptionId"] = str(raw_correct["text"]).strip().lower()
+                        else:
+                            formatted_q["correctOptionId"] = str(raw_correct).strip().lower()
                         
                         options_list = q.get("options", [])
                         if options_list and isinstance(options_list[0], dict):
