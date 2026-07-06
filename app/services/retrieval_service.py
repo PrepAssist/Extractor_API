@@ -47,6 +47,18 @@ class RetrievalService:
                     namespace=settings.XRAY_NAMESPACE
                 )
                 matches = search_results.get("matches", [])
+                
+                # FALLBACK: If a filtered search yielded 0 results, fall back to searching all documents
+                if not matches and filter_dict:
+                    print(f"[PINECONE RETRIEVAL] Filter {filter_dict} yielded 0 matches. Falling back to unfiltered query.")
+                    fallback_results = self.index.query(
+                        vector=vector,
+                        top_k=top_k,
+                        include_metadata=True,
+                        namespace=settings.XRAY_NAMESPACE
+                    )
+                    matches = fallback_results.get("matches", [])
+
                 duration = (time.perf_counter() - t0) * 1000
 
                 # CENTRAL RETRIEVAL LOGGING
@@ -55,6 +67,7 @@ class RetrievalService:
                 print(f"  - Namespace: '{settings.XRAY_NAMESPACE}'")
                 print(f"  - Embedding Dimension: {len(vector)}")
                 print(f"  - Top K: {top_k}")
+                print(f"  - Filter Applied: {filter_dict if filter_dict else 'None'}")
                 print(f"  - Retrieved Chunks: {len(matches)}")
                 print(f"  - Response Time: {duration:.2f} ms")
 
