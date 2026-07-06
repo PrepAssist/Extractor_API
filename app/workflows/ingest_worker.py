@@ -4,6 +4,7 @@ import traceback
 from firebase_admin import firestore, storage
 from app.parsers.pdf.parser import extract_pdf
 from app.pinecone.client import pc
+from app.config.settings import settings
 from app.embeddings.generator import generate_embedding
 import fitz
 
@@ -81,14 +82,20 @@ async def process_xray_ingest_job(job_id: str, subject: str):
         # 4. Embed & Pinecone Upsert
         job_ref.update({"status": "embedding", "progress": 50})
         
+        from app.services.embedding_service import embedding_service
         import uuid
         from datetime import datetime
         
         vectors = []
         for i, chunk in enumerate(raw_chunks):
             # Generate embedding
-            vector_values = generate_embedding(chunk)
+            vector_values = embedding_service.embed_xray(chunk)
             
+            if len(vector_values) != settings.XRAY_DIMENSION:
+                raise ValueError(
+                    f"Expected {settings.XRAY_DIMENSION} dimensions for X-Ray textbook vector, got {len(vector_values)}"
+                )
+
             # Prepare Pinecone record
             record_id = str(uuid.uuid4())
             vectors.append({
@@ -105,7 +112,7 @@ async def process_xray_ingest_job(job_id: str, subject: str):
             
             # Upsert in batches of 100
             if len(vectors) >= 100:
-                pc.Index("reference-materials").upsert(vectors=vectors)
+                pc.Index(settings.XRAY_INDEX).upsert(vectors=vectors)
                 vectors = []
                 
             progress = int(50 + ((i + 1) / len(raw_chunks)) * 40)
@@ -114,7 +121,7 @@ async def process_xray_ingest_job(job_id: str, subject: str):
                 
         # Upsert remaining
         if len(vectors) > 0:
-            pc.Index("reference-materials").upsert(vectors=vectors)
+            pc.Index(settings.XRAY_INDEX).upsert(vectors=vectors)
             
         # 5. Cleanup & Complete
         os.unlink(temp_path)

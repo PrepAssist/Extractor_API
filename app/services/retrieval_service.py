@@ -1,37 +1,71 @@
 import os
 from pinecone import Pinecone
 from app.config.settings import settings
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 class RetrievalService:
     def __init__(self):
         self.api_key = os.environ.get("PINECONE_API_KEY") or settings.PINECONE_API_KEY
         if self.api_key:
             self.pc = Pinecone(api_key=self.api_key)
-            self.index = self.pc.Index(settings.PINECONE_INDEX)
+            self.index = self.pc.Index(settings.XRAY_INDEX)
         else:
             self.pc = None
             self.index = None
 
-    def search(self, vector: List[float], top_k: int = 20) -> List[Dict[str, Any]]:
+    def search(self, vector: List[float], top_k: int = 20, subject: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Queries the configured Pinecone index using the provided vector.
         Returns a list of match dictionaries (including metadata and score).
         """
+        import time
         if not self.index:
             print("Pinecone is not configured.")
             return []
-            
-        try:
-            search_results = self.index.query(
-                vector=vector,
-                top_k=top_k,
-                include_metadata=True,
-                namespace="demo"
+
+        # EXPECTED DIMENSION VALIDATION
+        if len(vector) != settings.XRAY_DIMENSION:
+            raise ValueError(
+                f"Expected {settings.XRAY_DIMENSION} dimensions for X-Ray Pinecone query, got {len(vector)}"
             )
-            return search_results.get("matches", [])
-        except Exception as e:
-            print(f"Error querying Pinecone: {e}")
-            return []
+
+        filter_dict = {}
+        if subject:
+            filter_dict["subject"] = subject.lower()
+
+        t0 = time.perf_counter()
+        max_attempts = 3
+        last_error = None
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                search_results = self.index.query(
+                    vector=vector,
+                    top_k=top_k,
+                    include_metadata=True,
+                    filter=filter_dict if filter_dict else None,
+                    namespace=settings.XRAY_NAMESPACE
+                )
+                matches = search_results.get("matches", [])
+                duration = (time.perf_counter() - t0) * 1000
+
+                # CENTRAL RETRIEVAL LOGGING
+                print("[PINECONE RETRIEVAL LOG]")
+                print(f"  - Index Used: {settings.XRAY_INDEX}")
+                print(f"  - Namespace: '{settings.XRAY_NAMESPACE}'")
+                print(f"  - Embedding Dimension: {len(vector)}")
+                print(f"  - Top K: {top_k}")
+                print(f"  - Retrieved Chunks: {len(matches)}")
+                print(f"  - Response Time: {duration:.2f} ms")
+
+                return matches
+            except Exception as e:
+                last_error = e
+                print(f"[PINECONE RETRY WARNING] Search attempt {attempt}/{max_attempts} failed: {e}")
+                if attempt < max_attempts:
+                    time.sleep(0.5 * attempt)
+
+        print(f"[PINECONE FATAL ERROR] All query attempts failed. Last error: {last_error}")
+        raise last_error
 
 retrieval_service = RetrievalService()

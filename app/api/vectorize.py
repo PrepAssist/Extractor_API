@@ -3,6 +3,7 @@ import httpx
 from pinecone import Pinecone
 from app.firebase.firestore import db
 from datetime import datetime
+from app.config.settings import settings
 
 async def generate_upsc_identity(text: str) -> list[float]:
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
@@ -46,13 +47,13 @@ async def process_vectorize_note(note_id: str):
             
         vector = await generate_upsc_identity(text_to_embed[:5000])
         
-        pinecone_api_key = os.environ.get("PINECONE_API_KEY")
+        pinecone_api_key = os.environ.get("PINECONE_API_KEY") or settings.PINECONE_API_KEY
         if not pinecone_api_key:
             print("[RAG SYNC ERROR] PINECONE_API_KEY missing.")
             return
             
         pc = Pinecone(api_key=pinecone_api_key)
-        index = pc.Index("cloud-vault")
+        index = pc.Index(settings.CLOUD_VAULT_INDEX)
         
         metadata = {
             "userId": note_data.get("userId", "unknown"),
@@ -68,6 +69,11 @@ async def process_vectorize_note(note_id: str):
         if tags and isinstance(tags, list):
             metadata["tags"] = tags
             
+        if len(vector) != settings.CLOUD_VAULT_DIMENSION:
+            raise ValueError(
+                f"Expected {settings.CLOUD_VAULT_DIMENSION} dimensions for Cloud Vault upload vector, got {len(vector)}"
+            )
+
         index.upsert(
             vectors=[{
                 "id": note_id,

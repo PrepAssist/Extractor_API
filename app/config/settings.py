@@ -22,6 +22,20 @@ class Settings(BaseSettings):
 
     PINECONE_INDEX: str
 
+    RAG_INDEX: str = "prepassist"
+    RAG_DIMENSION: int = 768
+    RAG_EMBEDDING_MODEL: str = "gemini-embedding-2"
+    RAG_NAMESPACE: str = "demo"
+
+    XRAY_INDEX: str = "reference-materials"
+    XRAY_DIMENSION: int = 3072
+    XRAY_EMBEDDING_MODEL: str = "gemini-embedding-2"
+    XRAY_NAMESPACE: str = ""
+
+    CLOUD_VAULT_INDEX: str = "cloud-vault"
+    CLOUD_VAULT_DIMENSION: int = 3072
+    CLOUD_VAULT_NAMESPACE: str = ""
+
     GCS_BUCKET: str = ""
 
     APIFY_API_TOKEN: str = ""

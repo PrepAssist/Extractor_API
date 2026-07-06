@@ -1,5 +1,5 @@
 import json_repair
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 from app.services.embedding_service import embedding_service
 from app.services.retrieval_service import retrieval_service
@@ -8,19 +8,26 @@ from app.services.llm_service import llm_service
 from app.services.models import GenerationRequest, LLMModel
 
 class XRayWorkflow:
-    async def execute(self, sentence: str) -> Dict[str, Any]:
+    async def execute(self, sentence: str, subject: Optional[str] = None) -> Dict[str, Any]:
         with open("xray_debug.log", "a") as f:
-            f.write(f"Executing XRAY for sentence: {sentence}\n")
-        print(f"\n[X-Ray Workflow] Starting processing for sentence: '{sentence[:50]}...'")
+            f.write(f"Executing XRAY for sentence: {sentence} (subject: {subject})\n")
+        print(f"\n[X-Ray Workflow] Starting processing for sentence: '{sentence[:50]}...' with subject: {subject}")
         
+        import time
+        t_start = time.perf_counter()
+
         # 1. Embedding Service
+        t_embed_start = time.perf_counter()
         task_text = f"Represent this UPSC academic sentence for retrieval: {sentence}"
-        vector = embedding_service.embed(task_text)
-        print(f"[X-Ray Workflow] Phase 1: Generated {len(vector)}-dimensional embedding successfully.")
+        vector = embedding_service.embed_xray(task_text)
+        t_embed = (time.perf_counter() - t_embed_start) * 1000
+        print(f"[X-Ray Workflow] Phase 1: Generated {len(vector)}-dimensional embedding successfully in {t_embed:.2f} ms.")
         
         # 2. Retrieval Service (Fetch Top 20)
-        raw_matches = retrieval_service.search(vector, top_k=20)
-        print(f"[X-Ray Workflow] Phase 2: Pinecone retrieval returned {len(raw_matches)} raw matches.")
+        t_pinecone_start = time.perf_counter()
+        raw_matches = retrieval_service.search(vector, top_k=20, subject=subject)
+        t_pinecone = (time.perf_counter() - t_pinecone_start) * 1000
+        print(f"[X-Ray Workflow] Phase 2: Pinecone retrieval returned {len(raw_matches)} raw matches in {t_pinecone:.2f} ms.")
         
         # 3. Reranker Service (Keep Top 5 based on dynamic relevance)
         top_matches = reranker_service.rerank(raw_matches, top_n=5)
@@ -41,12 +48,16 @@ class XRayWorkflow:
             ])
             
         # 5. LLM Service
-        extraction_prompt = f"""You are a strict UPSC Professor. I have a sentence extracted from a document: "{sentence}"
+        role_description = "strict UPSC Professor"
+        if subject:
+            role_description = f"strict UPSC {subject} Professor/Specialist"
+
+        extraction_prompt = f"""You are a {role_description}. I have a sentence extracted from a document: "{sentence}"
         
 Here is the retrieved context from our verified database:
 {context_string}
 
-Analyze the sentence using ONLY the provided context. 
+Analyze the sentence using ONLY the provided context from a {subject or 'UPSC'} perspective. 
 If the context is completely irrelevant and you cannot perform any analysis, you MUST output exactly: "I couldn't find relevant information in the indexed documents." for the deep_dive field.
 However, if you can analyze some aspects but certain fields (like history or references) are not explicitly mentioned in the context, do NOT output a generic error. Instead, synthesize a brief, relevant academic observation or state "Not explicitly mentioned in the provided context" while maintaining a professional, analytical tone. Do NOT hallucinate external facts not supported by the context.
 
@@ -67,7 +78,18 @@ Output ONLY raw parseable JSON without any markdown formatting or codeblocks.
             temperature=0.1
         )
         
+        t_llm_start = time.perf_counter()
         response = await llm_service.generate(req)
+        t_llm = (time.perf_counter() - t_llm_start) * 1000
+        
+        t_total = (time.perf_counter() - t_start) * 1000
+
+        # Timing reports
+        print("[X-RAY WORKFLOW TIMING]")
+        print(f"  - Embedding Time: {t_embed:.2f} ms")
+        print(f"  - Pinecone Time: {t_pinecone:.2f} ms")
+        print(f"  - LLM Gen Time: {t_llm:.2f} ms")
+        print(f"  - Total Workflow Time: {t_total:.2f} ms")
         
         try:
             generated_package = json_repair.loads(response.text.strip())

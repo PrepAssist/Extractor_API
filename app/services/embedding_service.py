@@ -1,7 +1,8 @@
 import os
 from google import genai
 from google.genai import types
-from typing import List
+from app.config.settings import settings
+from typing import List, Optional
 
 class EmbeddingService:
     def __init__(self):
@@ -11,10 +12,12 @@ class EmbeddingService:
             
         self.client = genai.Client(api_key=self.api_key)
 
-    def embed(self, query: str, model_name: str = "gemini-embedding-2", dimensionality: int = 768) -> List[float]:
+    def embed(self, query: str, model_name: Optional[str] = None, dimensionality: int = 768) -> List[float]:
         """
         Calls Gemini to get vector embeddings.
         """
+        if model_name is None:
+            model_name = settings.RAG_EMBEDDING_MODEL
         try:
             response = self.client.models.embed_content(
                 model=model_name,
@@ -25,5 +28,17 @@ class EmbeddingService:
         except Exception as e:
             print(f"Embedding error: {e}")
             raise
+
+    def embed_rag(self, query: str) -> List[float]:
+        """
+        Generates embedding for the User RAG index (768 dimensions).
+        """
+        return self.embed(query, model_name=settings.RAG_EMBEDDING_MODEL, dimensionality=settings.RAG_DIMENSION)
+
+    def embed_xray(self, query: str) -> List[float]:
+        """
+        Generates embedding for the X-Ray Textbooks index (3072 dimensions).
+        """
+        return self.embed(query, model_name=settings.XRAY_EMBEDDING_MODEL, dimensionality=settings.XRAY_DIMENSION)
 
 embedding_service = EmbeddingService()

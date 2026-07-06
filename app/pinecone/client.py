@@ -1,13 +1,11 @@
 import os
 from pinecone import Pinecone
-from dotenv import load_dotenv
-
-load_dotenv()
+from app.config.settings import settings
 
 pc = Pinecone(
-    api_key=os.getenv("PINECONE_API_KEY")
+    api_key=os.getenv("PINECONE_API_KEY") or settings.PINECONE_API_KEY
 )
 
 index = pc.Index(
-    os.getenv("PINECONE_INDEX")
+    settings.RAG_INDEX
 )
