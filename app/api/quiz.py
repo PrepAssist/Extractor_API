@@ -147,7 +147,7 @@ TEXT CONTENT CHUNK:
 
         async def process_chunk(idx, chunk):
             try:
-                response = client.models.generate_content(
+                response = await client.aio.models.generate_content(
                     model='gemini-2.5-flash',
                     contents=f"""
 CRITICAL: YOU MUST GENERATE EXACTLY 15 QUESTIONS — no fewer, no more.
@@ -381,10 +381,10 @@ async def generate_ai(req: GenerateAiRequest):
         OUTPUT ONLY VALID JSON. STRICTLY NO MARKDOWN CONVERSATION OR BACKTICKS OUTSIDE THE ARRAY!"""
         
         try:
-            response = client.models.generate_content(
+            response = await client.aio.models.generate_content(
                 model='gemini-2.5-flash',
                 contents=prompt,
-                config=genai.types.GenerateContentConfig(
+                config=genai_types.GenerateContentConfig(
                     temperature=0.9,
                 ),
             )
