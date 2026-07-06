@@ -216,22 +216,22 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             }
         }
 
-    # Process in a single parallel batch of 8.
-    BATCH_SIZE = 8
-    total_batches = (len(text_chunks) + BATCH_SIZE - 1) // BATCH_SIZE
-    results = []
-    print(f"Processing {len(text_chunks)} chunks in parallel...")
+    # Process all chunks in parallel and update progress dynamically as they finish.
+    completed_chunks = 0
+    total_chunks = len(text_chunks)
 
-    for batch_num, batch_start in enumerate(range(0, len(text_chunks), BATCH_SIZE)):
-        batch = text_chunks[batch_start : batch_start + BATCH_SIZE]
-        batch_tasks = [process_chunk(chunk, batch_start + i, api_key) for i, chunk in enumerate(batch)]
-        batch_results = await asyncio.gather(*batch_tasks)
-        results.extend(batch_results)
+    async def process_chunk_with_progress(chunk, index, api_key):
+        nonlocal completed_chunks
+        res = await process_chunk(chunk, index, api_key)
+        completed_chunks += 1
+        pct = 15 + int((completed_chunks / total_chunks) * 75)
+        update_job_progress(job_id, pct, f"Processing subject categories... ({completed_chunks}/{total_chunks} sections done)")
+        print(f"  Split PDF Chunk {completed_chunks}/{total_chunks} done → {pct}%")
+        return res
 
-        # Real progress: 15% start → 90% at last batch
-        batch_progress = 15 + int(((batch_num + 1) / total_batches) * 75)
-        update_job_progress(job_id, batch_progress, f"Processing subject categories... ({batch_num + 1}/{total_batches} batches)")
-        print(f"  Completed batch {batch_num + 1}/{total_batches} → {batch_progress}%")
+    print(f"Processing {total_chunks} chunks in parallel with dynamic progress tracking...")
+    tasks = [process_chunk_with_progress(chunk, i, api_key) for i, chunk in enumerate(text_chunks)]
+    results = await asyncio.gather(*tasks)
 
     # Matrix Merging
     merged_chunks = {}

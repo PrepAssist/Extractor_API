@@ -261,19 +261,24 @@ TEXT CONTENT CHUNK:
                 return []
 
         async def run_batches(chunk_list, progress_start, progress_end):
-            """Process chunks in batches of 10, emitting real Firestore progress."""
+            """Process chunks in parallel and update progress dynamically after each finishes."""
             results_all = []
-            BATCH_SIZE = 10
-            n_batches = (len(chunk_list) + BATCH_SIZE - 1) // BATCH_SIZE
-            for batch_num, batch_start in enumerate(range(0, len(chunk_list), BATCH_SIZE)):
-                batch = chunk_list[batch_start : batch_start + BATCH_SIZE]
-                tasks = [process_chunk(batch_start + idx, chunk) for idx, chunk in enumerate(batch)]
-                results = await asyncio.gather(*tasks)
-                for res in results:
-                    results_all.extend(res)
-                pct = progress_start + int(((batch_num + 1) / n_batches) * (progress_end - progress_start))
-                update_job_progress(job_id, pct, f"Generating questions... ({len(results_all)} so far)")
-                print(f"Batch {batch_num + 1}/{n_batches} done → {len(results_all)} questions, {pct}%")
+            completed_chunks = 0
+            total_chunks = len(chunk_list)
+
+            async def process_chunk_with_progress(idx, chunk):
+                nonlocal completed_chunks
+                res = await process_chunk(idx, chunk)
+                completed_chunks += 1
+                pct = progress_start + int((completed_chunks / total_chunks) * (progress_end - progress_start))
+                update_job_progress(job_id, pct, f"Generating questions... ({completed_chunks}/{total_chunks} sections done)")
+                print(f"Quiz Chunk {completed_chunks}/{total_chunks} done → {pct}%")
+                return res
+
+            tasks = [process_chunk_with_progress(idx, chunk) for idx, chunk in enumerate(chunk_list)]
+            results = await asyncio.gather(*tasks)
+            for res in results:
+                results_all.extend(res)
             return results_all
 
         total_chunks = len(chunks)
