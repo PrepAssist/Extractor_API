@@ -1,4 +1,4 @@
-from app.embeddings.generator import generate_embedding
+from app.services.embedding_service import embedding_service
 from app.embeddings.batch import create_batches
 from app.embeddings.validator import validate_chunk
 
@@ -16,7 +16,7 @@ def process(chunks):
             if not validate_chunk(chunk):
                 continue
 
-            vector = generate_embedding(chunk["text"])
+            vector = embedding_service.embed_rag(chunk["text"])
 
             vectors.append({
 
