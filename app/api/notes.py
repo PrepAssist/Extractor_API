@@ -13,6 +13,13 @@ from app.api.vectorize import process_vectorize_note
 
 router = APIRouter(prefix="/notes", tags=["Notes"])
 
+def verify_db_initialized():
+    if db is None:
+        raise HTTPException(
+            status_code=500,
+            detail="Firestore database client is not initialized. Please configure FIREBASE_SERVICE_ACCOUNT_JSON on Render or check credentials."
+        )
+
 # Pydantic Models
 class UpdatePayload(BaseModel):
     title: str
@@ -61,6 +68,7 @@ class CheckUpdatesRequest(BaseModel):
     ignoredUpdateIds: Optional[List[str]] = []
 
 def run_check_topic_updates(tags: List[str], currentNoteId: str = None, currentContent: str = None, ignoredUpdateIds: List[str] = None) -> List[dict]:
+    verify_db_initialized()
     if not tags:
         return []
         
@@ -150,6 +158,7 @@ def run_check_topic_updates(tags: List[str], currentNoteId: str = None, currentC
 
 @router.get("/")
 async def get_notes(user_id: str, is_staged: Optional[bool] = None):
+    verify_db_initialized()
     try:
         def _fetch():
             query = db.collection("cloud_notes").where("userId", "==", user_id)
@@ -170,6 +179,7 @@ async def get_notes(user_id: str, is_staged: Optional[bool] = None):
 
 @router.post("/")
 async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
+    verify_db_initialized()
     try:
         note_id = note.id or f"local_{uuid.uuid4().hex}"
         
@@ -223,6 +233,7 @@ async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
 
 @router.put("/{note_id}")
 async def update_note(note_id: str, note_update: dict):
+    verify_db_initialized()
     try:
         def _update():
             doc_ref = db.collection("cloud_notes").document(note_id)
@@ -236,6 +247,7 @@ async def update_note(note_id: str, note_update: dict):
 
 @router.delete("/{note_id}")
 async def delete_note(note_id: str):
+    verify_db_initialized()
     try:
         await asyncio.to_thread(lambda: db.collection("cloud_notes").document(note_id).delete())
         return {"success": True}
@@ -244,6 +256,7 @@ async def delete_note(note_id: str):
 
 @router.post("/check-updates")
 async def check_updates(req: CheckUpdatesRequest):
+    verify_db_initialized()
     try:
         updates = await asyncio.to_thread(
             run_check_topic_updates,
