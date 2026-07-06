@@ -193,10 +193,10 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             update_job_progress(job_id, 0, f"Text extraction failed: {str(e)}")
             raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
-    # Cap at 20 chunks — sample evenly across the full document so we always
-    # cover the beginning, middle and end rather than just the first 20 sections.
-    MAX_CHUNKS = 20
-    MAX_CHUNK_LENGTH = 25_000  # 25K chars → safe JSON output within 8192 token limit
+    # Cap at 8 chunks — sample evenly across the full document so we always
+    # cover the beginning, middle and end rather than just the first 8 sections.
+    MAX_CHUNKS = 8
+    MAX_CHUNK_LENGTH = 60_000  # 60K chars → safe JSON output within 8192 token limit
     raw_chunks = [extracted_text[i : i + MAX_CHUNK_LENGTH]
                   for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH)]
 
@@ -216,12 +216,11 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             }
         }
 
-    # Process in batches of 5. Emit real progress after each batch.
-    # Progress range: 15% → 90% distributed across all batches.
-    BATCH_SIZE = 5
+    # Process in a single parallel batch of 8.
+    BATCH_SIZE = 8
     total_batches = (len(text_chunks) + BATCH_SIZE - 1) // BATCH_SIZE
     results = []
-    print(f"Processing {len(text_chunks)} chunks in {total_batches} batches of {BATCH_SIZE}...")
+    print(f"Processing {len(text_chunks)} chunks in parallel...")
 
     for batch_num, batch_start in enumerate(range(0, len(text_chunks), BATCH_SIZE)):
         batch = text_chunks[batch_start : batch_start + BATCH_SIZE]
