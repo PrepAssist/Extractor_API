@@ -131,7 +131,8 @@ async def verify_iap(payload: IAPVerifyRequest, user: CurrentUser = Depends(get_
         "status": "SUCCESS",
         "productId": verified_product_id,
         "creditsAdded": credits_to_add,
-        "transactionId": verified_tx.get("transactionId")
+        "transactionId": verified_tx.get("transactionId"),
+        "amount": config.get("amount", 0.0)
     }
 
 
