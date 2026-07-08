@@ -254,6 +254,45 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     return {"chunks": merged_chunks}
 
 
+async def process_single_pdf_chunk(chunk_text: str, index: int, api_key: str):
+    prompt = f"""You are an expert UPSC instructor. I have extracted raw text from a PDF study document. 
+Your job is to read the raw, messy text and instantly clean it up into highly readable, structurally brilliant Markdown Study Notes.
+
+CRITICAL INSTRUCTION: DO NOT summarize the content into short key points. You MUST retain all the comprehensive paragraphs, detailed explanations, and factual depths natively present in the text. 
+Convert the messy raw text into fully comprehensive, highly detailed readable textbook-style notes.
+
+Format using:
+- # Main Headers
+- ## Sub-Topics
+- Keep full paragraphs and detailed explanations intact.
+- **Bold** critical keywords.
+
+DO NOT hallucinate information not present in the text. Simply clean up and structure the messiness of the raw PDF extraction into a beautiful, highly detailed Markdown textbook chapter for a student.
+
+RAW EXTRACT PART {index + 1}:
+{chunk_text}"""
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=prompt,
+                config=genai_types.GenerateContentConfig(
+                    max_output_tokens=8192,
+                )
+            ),
+            timeout=60.0
+        )
+        return response.text.strip() if response.text else ""
+    except asyncio.TimeoutError:
+        print(f"Single PDF Chunk {index + 1} TIMED OUT after 60s")
+        return ""
+    except Exception as e:
+        print(f"Single PDF Chunk {index + 1} processing failed: {type(e).__name__}: {e}")
+        return ""
+
+
 @router.post("/pdf")
 async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str] = Form(None), note_id: Optional[str] = Form(None)):
     if not pdf.filename.lower().endswith(".pdf"):
@@ -301,69 +340,55 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         update_job_progress(job_id, 0, f"Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
-    # Smart sampling: cap at 150K chars sampled evenly across the full document.
-    # Sending 400K chars to Gemini takes 10+ minutes. 150K is enough for rich notes.
-    MAX_SAMPLE_CHARS = 150_000
-    SECTION_SIZE = 15_000
-    if len(extracted_text) > MAX_SAMPLE_CHARS:
-        total_sections = MAX_SAMPLE_CHARS // SECTION_SIZE
-        step = len(extracted_text) / total_sections
-        sections = [extracted_text[int(i * step):int(i * step) + SECTION_SIZE] for i in range(total_sections)]
-        extracted_text = "\n\n---\n\n".join(sections)
-        print(f"[extract_pdf_general] Sampled 150K chars from full document.")
-
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
         return {
             "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
         }
 
-    prompt = f"""You are an expert UPSC instructor. I have extracted raw text from a PDF study document. 
-Your job is to read the raw, messy text and instantly clean it up into highly readable, structurally brilliant Markdown Study Notes.
+    # Parallel chunking strategy (massively reduces total turnaround time)
+    MAX_CHUNKS = 8
+    MAX_CHUNK_LENGTH = 60_000  # 60K chars to stay safely within limits
+    raw_chunks = [extracted_text[i : i + MAX_CHUNK_LENGTH]
+                  for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH)]
 
-CRITICAL INSTRUCTION: DO NOT summarize the content into short key points. You MUST retain all the comprehensive paragraphs, detailed explanations, and factual depths natively present in the text. 
-Convert the messy raw text into fully comprehensive, highly detailed readable textbook-style notes.
+    if len(raw_chunks) > MAX_CHUNKS:
+        step = len(raw_chunks) / MAX_CHUNKS
+        text_chunks = [raw_chunks[int(i * step)] for i in range(MAX_CHUNKS)]
+        print(f"PDF has {len(raw_chunks)} chunks — sampling {MAX_CHUNKS} evenly.")
+    else:
+        text_chunks = raw_chunks
 
-Format using:
-- # Main Headers
-- ## Sub-Topics
-- Keep full paragraphs and detailed explanations intact.
-- **Bold** critical keywords.
+    update_job_progress(job_id, 60, "AI is structuring notes in parallel...")
 
-DO NOT hallucinate information not present in the text. Simply clean up and structure the messiness of the raw PDF extraction into a beautiful, highly detailed Markdown textbook chapter for a student.
+    completed_chunks = 0
+    total_chunks = len(text_chunks)
 
-RAW EXTRACT:
-{extracted_text}"""
+    async def _process_with_progress(chunk, index, key):
+        nonlocal completed_chunks
+        res = await process_single_pdf_chunk(chunk, index, key)
+        completed_chunks += 1
+        pct = 60 + int((completed_chunks / total_chunks) * 35)
+        update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)")
+        return res
 
-    update_job_progress(job_id, 60, "AI is structuring and formatting Markdown...")
+    print(f"Processing {total_chunks} chunks in parallel for Single PDF...")
+    tasks = [_process_with_progress(chunk, i, api_key) for i, chunk in enumerate(text_chunks)]
+    results = await asyncio.gather(*tasks)
 
-    try:
-        client = genai.Client(api_key=api_key)
-        response = await asyncio.wait_for(
-            client.aio.models.generate_content(
-                model='gemini-2.5-flash',
-                contents=prompt,
-            ),
-            timeout=180.0
-        )
-        
-        await set_pdf_cache(buffer, 'ai_markdown', response.text)
-        response_text = response.text
-    
-        update_job_progress(job_id, 100, "Extraction complete!")
-        complete_note_extraction(note_id, response_text, title=pdf.filename)
-        return {
-            "text": response_text
-        }    
-    except asyncio.TimeoutError:
-        update_job_progress(job_id, 0, "AI generation timed out.")
-        complete_note_extraction(note_id, "Extraction Failed: AI timed out after 3 minutes.")
-        raise HTTPException(status_code=504, detail="AI generation timed out after 3 minutes. The document may be too large or complex.")
-    except Exception as e:
-        error_msg = str(e) or repr(e)
-        update_job_progress(job_id, 0, f"AI generation failed: {error_msg}")
-        complete_note_extraction(note_id, f"Extraction Failed: {error_msg}")
-        raise HTTPException(status_code=500, detail=f"AI generation failed: {error_msg}")
+    valid_results = [r for r in results if r]
+    if not valid_results:
+        update_job_progress(job_id, 0, "AI generation failed for all sections.")
+        complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
+        raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
+
+    response_text = "\n\n---\n\n".join(valid_results)
+
+    update_job_progress(job_id, 100, "Extraction complete!")
+    complete_note_extraction(note_id, response_text, title=pdf.filename)
+    return {
+        "text": response_text
+    }
 
 
 @router.post("/ocr")
