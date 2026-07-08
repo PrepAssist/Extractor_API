@@ -26,6 +26,15 @@ PRODUCT_CONFIG = {
         "has_credits": False,
         "is_subscription": True,
     },
+    "com.prepassist.test.monthly": {
+        "tier": "starter",
+        "subscription": "starter",
+        "credits": 1,
+        "amount": 10.00,
+        "currency": "INR",
+        "has_credits": True,
+        "is_subscription": True,
+    },
     "com.prepassist.credits.1": {
         "credits": 1,
         "amount": 10.00,
