@@ -28,6 +28,8 @@ app.include_router(ask.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(evaluate.router, prefix="/api")
 app.include_router(extract_advanced.router, prefix="/api")
+from app.api import iap
+app.include_router(iap.router, prefix="/api")
 from app.api import url_scraper
 app.include_router(url_scraper.router, prefix="/api")
 app.include_router(quiz.router, prefix="/quiz")
