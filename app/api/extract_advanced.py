@@ -344,7 +344,7 @@ RAW EXTRACT:
                 model='gemini-2.5-flash',
                 contents=prompt,
             ),
-            timeout=90.0
+            timeout=180.0
         )
         
         await set_pdf_cache(buffer, 'ai_markdown', response.text)
@@ -355,10 +355,15 @@ RAW EXTRACT:
         return {
             "text": response_text
         }    
+    except asyncio.TimeoutError:
+        update_job_progress(job_id, 0, "AI generation timed out.")
+        complete_note_extraction(note_id, "Extraction Failed: AI timed out after 3 minutes.")
+        raise HTTPException(status_code=504, detail="AI generation timed out after 3 minutes. The document may be too large or complex.")
     except Exception as e:
-        update_job_progress(job_id, 0, f"AI generation failed: {str(e)}")
-        complete_note_extraction(note_id, f"Extraction Failed: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"AI generation failed: {str(e)}")
+        error_msg = str(e) or repr(e)
+        update_job_progress(job_id, 0, f"AI generation failed: {error_msg}")
+        complete_note_extraction(note_id, f"Extraction Failed: {error_msg}")
+        raise HTTPException(status_code=500, detail=f"AI generation failed: {error_msg}")
 
 
 @router.post("/ocr")
