@@ -1,0 +1,53 @@
+PRODUCT_CONFIG = {
+    "com.prepassist.pro.monthly": {
+        "tier": "pro",
+        "subscription": "pro",
+        "credits": 200,
+        "amount": 399.00,
+        "currency": "INR",
+        "has_credits": True,
+        "is_subscription": True,
+    },
+    "com.prepassist.ultimate.monthly": {
+        "tier": "ultimate",
+        "subscription": "ultimate",
+        "credits": 400,
+        "amount": 699.00,
+        "currency": "INR",
+        "has_credits": True,
+        "is_subscription": True,
+    },
+    "com.prepassist.cloudvault.monthly": {
+        "cloudVault": True,
+        "hasCloudNotes": True,
+        "credits": 0,
+        "amount": 199.00,
+        "currency": "INR",
+        "has_credits": False,
+        "is_subscription": True,
+    },
+    "com.prepassist.credits.1": {
+        "credits": 1,
+        "amount": 10.00,
+        "currency": "INR",
+        "is_consumable": True,
+    },
+    "com.prepassist.credits.40": {
+        "credits": 40,
+        "amount": 99.00,
+        "currency": "INR",
+        "is_consumable": True,
+    },
+    "com.prepassist.credits.100": {
+        "credits": 100,
+        "amount": 199.00,
+        "currency": "INR",
+        "is_consumable": True,
+    },
+    "com.prepassist.credits.260": {
+        "credits": 260,
+        "amount": 499.00,
+        "currency": "INR",
+        "is_consumable": True,
+    },
+}
