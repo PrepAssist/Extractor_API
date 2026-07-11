@@ -6,6 +6,8 @@ import json
 import os
 import base64
 import fitz  # PyMuPDF
+import mammoth
+import io
 from google import genai
 from google.genai import types as genai_types
 from datetime import datetime
@@ -17,19 +19,38 @@ from app.config.settings import settings
 import uuid
 import mimetypes
 
+
+def extract_raw_docx_text(buffer: bytes) -> str:
+    docx_file = io.BytesIO(buffer)
+    result = mammoth.extract_raw_text(docx_file)
+    return result.value
+
 router = APIRouter(prefix="/extract/advanced", tags=["Advanced Extraction"])
 
-def update_job_progress(job_id: Optional[str], progress: int, status: str):
+def update_job_progress(job_id: Optional[str], progress: int, status: str, state: str = "Extracting"):
     if not job_id or not db:
         return
     try:
         db.collection("extraction_jobs").document(job_id).set({
             "progress": progress,
             "status": status,
+            "state": state,
+            "schemaVersion": 1,
             "updatedAt": datetime.utcnow().isoformat()
         }, merge=True)
     except Exception as e:
         print(f"[Progress Update Failed] {e}")
+
+async def cleanup_job(job_id: Optional[str]):
+    """Background task to delete the extraction_job document after a delay."""
+    if not job_id or not db:
+        return
+    try:
+        await asyncio.sleep(60) # Give UI time to read 100% complete
+        await asyncio.to_thread(lambda: db.collection("extraction_jobs").document(job_id).delete())
+        print(f"[Cleanup] Deleted extraction_jobs/{job_id}")
+    except Exception as e:
+        print(f"[Cleanup Failed] Could not delete job {job_id}: {e}")
 
 class OCRRequest(BaseModel):
     base64Image: str
@@ -173,24 +194,24 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     if not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF")
 
-    update_job_progress(job_id, 5, "Uploading and reading PDF...")
+    update_job_progress(job_id, 5, "Uploading and reading PDF...", state="Queued")
     buffer = await pdf.read()
 
-    update_job_progress(job_id, 10, "Extracting raw text from PDF...")
+    update_job_progress(job_id, 10, "Extracting raw text from PDF...", state="Extracting")
     extracted_text = await get_pdf_cache(buffer, 'raw_text')
     
     if not extracted_text:
         try:
             extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
             if not extracted_text or len(extracted_text.strip()) < 50:
-                update_job_progress(job_id, 0, "No readable text found in PDF.")
+                update_job_progress(job_id, 0, "No readable text found in PDF.", state="Failed")
                 raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
             
             await set_pdf_cache(buffer, 'raw_text', extracted_text)
         except HTTPException:
             raise
         except Exception as e:
-            update_job_progress(job_id, 0, f"Text extraction failed: {str(e)}")
+            update_job_progress(job_id, 0, f"Text extraction failed: {str(e, state="Failed")}")
             raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
     # Cap at 8 chunks — sample evenly across the full document so we always
@@ -225,7 +246,7 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
         res = await process_chunk(chunk, index, api_key)
         completed_chunks += 1
         pct = 15 + int((completed_chunks / total_chunks) * 75)
-        update_job_progress(job_id, pct, f"Processing subject categories... ({completed_chunks}/{total_chunks} sections done)")
+        update_job_progress(job_id, pct, f"Processing subject categories... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
         print(f"  Split PDF Chunk {completed_chunks}/{total_chunks} done → {pct}%")
         return res
 
@@ -246,10 +267,10 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
                     merged_chunks[subject] += "\n\n" + content
 
     if not merged_chunks:
-        update_job_progress(job_id, 0, "AI could not extract subject categories from this document.")
+        update_job_progress(job_id, 0, "AI could not extract subject categories from this document.", state="Failed")
         raise HTTPException(status_code=500, detail="AI failed to extract any relevant subject categories from the document.")
 
-    update_job_progress(job_id, 100, "Extraction complete!")
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
     await set_pdf_cache(buffer, 'ai_split', merged_chunks)
     return {"chunks": merged_chunks}
 
@@ -310,7 +331,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         except Exception as e:
             print(f"[Idempotency Check Error] {e}")
             
-    update_job_progress(job_id, 10, "Initializing and caching document...")
+    update_job_progress(job_id, 10, "Initializing and caching document...", state="Queued")
     buffer = await pdf.read()
     
     doc_id = job_id or str(uuid.uuid4())
@@ -343,14 +364,15 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         except Exception as e:
             print(f"[Firestore Warning] Could not create metadata: {e}")
 
-    update_job_progress(job_id, 30, "Extracting raw text using OCR pipeline...")
+    update_job_progress(job_id, 30, "Extracting raw text using OCR pipeline...", state="Extracting")
     try:
         extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
     except Exception as e:
-        update_job_progress(job_id, 0, f"Failed: {str(e)}")
+        update_job_progress(job_id, 0, f"Failed: {str(e, state="Failed")}")
         complete_note_extraction(note_id, f"Extraction Failed: {str(e)}")
+        asyncio.create_task(cleanup_job(job_id))
         if bucket:
             try:
                 await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
@@ -377,7 +399,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     else:
         text_chunks = raw_chunks
 
-    update_job_progress(job_id, 60, "AI is structuring notes in parallel...")
+    update_job_progress(job_id, 60, "AI is structuring notes in parallel...", state="Formatting")
 
     completed_chunks = 0
     total_chunks = len(text_chunks)
@@ -387,7 +409,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         res = await process_single_pdf_chunk(chunk, index, key)
         completed_chunks += 1
         pct = 60 + int((completed_chunks / total_chunks) * 35)
-        update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)")
+        update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
         return res
 
     print(f"Processing {total_chunks} chunks in parallel for Single PDF...")
@@ -396,8 +418,9 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
 
     valid_results = [r for r in results if r]
     if not valid_results:
-        update_job_progress(job_id, 0, "AI generation failed for all sections.")
+        update_job_progress(job_id, 0, "AI generation failed for all sections.", state="Failed")
         complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
+        asyncio.create_task(cleanup_job(job_id))
         if bucket:
             try:
                 await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
@@ -407,8 +430,133 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
 
     response_text = "\n\n---\n\n".join(valid_results)
 
-    update_job_progress(job_id, 100, "Extraction complete!")
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
     complete_note_extraction(note_id, response_text, title=pdf.filename)
+    asyncio.create_task(cleanup_job(job_id))
+    return {
+        "text": response_text
+    }
+
+
+
+@router.post("/docx")
+async def extract_docx_general(document: UploadFile = File(...), job_id: Optional[str] = Form(None), note_id: Optional[str] = Form(None)):
+    if not (document.filename.lower().endswith(".docx") or document.filename.lower().endswith(".doc")):
+        raise HTTPException(status_code=400, detail="File must be a Word Document (.doc or .docx)")
+        
+    # Idempotency Check
+    if note_id and db:
+        try:
+            doc_snap = await asyncio.to_thread(lambda: db.collection("cloud_notes").document(note_id).get())
+            if doc_snap.exists:
+                data = doc_snap.to_dict()
+                if data.get("isExtracting") is False and data.get("content") and "AI is analyzing" not in data.get("content"):
+                    print(f"Note {note_id} already extracted, skipping duplicate processing.")
+                    return {"text": data.get("content")}
+        except Exception as e:
+            print(f"[Idempotency Check Error] {e}")
+            
+    update_job_progress(job_id, 10, "Initializing and caching document...", state="Queued")
+    buffer = await document.read()
+    
+    doc_id = job_id or str(uuid.uuid4())
+    storage_path = f"uploads/docx/{doc_id}.docx"
+    
+    # 1. Upload to Firebase Storage
+    if bucket:
+        try:
+            def _upload():
+                blob = bucket.blob(storage_path)
+                blob.upload_from_string(buffer, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            await asyncio.to_thread(_upload)
+        except Exception as e:
+            print(f"[Storage Warning] Could not upload to Firebase Storage: {e}")
+            
+    # 2. Create Firestore Metadata
+    doc_ref = None
+    if db:
+        try:
+            def _create_doc():
+                doc_ref = db.collection("documents").document(doc_id)
+                doc_ref.set({
+                    "documentId": doc_id,
+                    "filename": document.filename,
+                    "storagePath": storage_path,
+                    "status": "extracting",
+                    "createdAt": datetime.utcnow()
+                })
+            await asyncio.to_thread(_create_doc)
+        except Exception as e:
+            print(f"[Firestore Warning] Could not create metadata: {e}")
+
+    update_job_progress(job_id, 30, "Extracting raw text using Mammoth...", state="Extracting")
+    try:
+        extracted_text = await asyncio.to_thread(extract_raw_docx_text, buffer)
+        if not extracted_text or len(extracted_text.strip()) < 50:
+            raise HTTPException(status_code=400, detail="No readable text found. Ensure the Word document contains text.")
+    except Exception as e:
+        update_job_progress(job_id, 0, f"Failed: {str(e, state="Failed")}")
+        complete_note_extraction(note_id, f"Extraction Failed: {str(e)}")
+        asyncio.create_task(cleanup_job(job_id))
+        if bucket:
+            try:
+                await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
+            except Exception as del_err:
+                print(f"[Storage Cleanup Error] {del_err}")
+        raise HTTPException(status_code=500, detail=f"DOCX extraction failed: {str(e)}")
+
+    api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if not api_key:
+        return {
+            "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
+        }
+
+    MAX_CHUNKS = 8
+    MAX_CHUNK_LENGTH = 60_000 
+    raw_chunks = [extracted_text[i : i + MAX_CHUNK_LENGTH]
+                  for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH)]
+
+    if len(raw_chunks) > MAX_CHUNKS:
+        step = len(raw_chunks) / MAX_CHUNKS
+        text_chunks = [raw_chunks[int(i * step)] for i in range(MAX_CHUNKS)]
+        print(f"DOCX has {len(raw_chunks)} chunks — sampling {MAX_CHUNKS} evenly.")
+    else:
+        text_chunks = raw_chunks
+
+    update_job_progress(job_id, 60, "AI is structuring notes in parallel...", state="Formatting")
+
+    completed_chunks = 0
+    total_chunks = len(text_chunks)
+
+    async def _process_with_progress(chunk, index, key):
+        nonlocal completed_chunks
+        res = await process_single_pdf_chunk(chunk, index, key)
+        completed_chunks += 1
+        pct = 60 + int((completed_chunks / total_chunks) * 35)
+        update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
+        return res
+
+    print(f"Processing {total_chunks} chunks in parallel for DOCX...")
+    tasks = [_process_with_progress(chunk, i, api_key) for i, chunk in enumerate(text_chunks)]
+    results = await asyncio.gather(*tasks)
+
+    valid_results = [r for r in results if r]
+    if not valid_results:
+        update_job_progress(job_id, 0, "AI generation failed for all sections.", state="Failed")
+        complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
+        asyncio.create_task(cleanup_job(job_id))
+        if bucket:
+            try:
+                await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
+            except Exception as del_err:
+                print(f"[Storage Cleanup Error] {del_err}")
+        raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
+
+    response_text = "\n\n---\n\n".join(valid_results)
+
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
+    complete_note_extraction(note_id, response_text, title=document.filename)
+    asyncio.create_task(cleanup_job(job_id))
     return {
         "text": response_text
     }
@@ -448,10 +596,10 @@ async def extract_ocr(req: OCRRequest):
         if not extracted_text:
             raise Exception("Vision Core failed to render text from the visual payload array.")
             
-        update_job_progress(req.jobId, 100, "OCR Extraction complete!")
+        update_job_progress(req.jobId, 100, "OCR Extraction complete!", state="Completed")
         complete_note_extraction(req.noteId, extracted_text)
         return {"text": extracted_text}
     except Exception as e:
-        update_job_progress(req.jobId, 0, f"Failed: {str(e)}")
+        update_job_progress(req.jobId, 0, f"Failed: {str(e, state="Failed")}")
         complete_note_extraction(req.noteId, f"OCR Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
