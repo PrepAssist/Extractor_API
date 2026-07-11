@@ -8,10 +8,48 @@ import json
 import asyncio
 
 from app.firebase.firestore import db
+from firebase_admin import firestore
 from app.auth.dependencies import get_current_user
 from app.api.vectorize import process_vectorize_note
 
 router = APIRouter(prefix="/notes", tags=["Notes"])
+
+@firestore.transactional
+def enforce_and_reserve_storage(transaction, user_ref, file_size: int):
+    snapshot = user_ref.get(transaction=transaction)
+    if not snapshot.exists:
+        return True # Default allow if profile not found
+    
+    data = snapshot.to_dict()
+    is_unlimited = data.get("isUnlimitedStorage", False)
+    if is_unlimited:
+        return True
+        
+    used = data.get("storageUsedBytes", 0)
+    limit = data.get("storageLimitBytes", 1024 * 1024 * 1024)
+    
+    if (used + file_size) > limit:
+        raise Exception("Storage Limit Exceeded")
+        
+    transaction.update(user_ref, {
+        "storageUsedBytes": used + file_size
+    })
+    return True
+
+@firestore.transactional
+def decrement_storage(transaction, user_ref, file_size: int):
+    snapshot = user_ref.get(transaction=transaction)
+    if not snapshot.exists:
+        return True
+        
+    data = snapshot.to_dict()
+    used = data.get("storageUsedBytes", 0)
+    new_used = max(0, used - file_size)
+    
+    transaction.update(user_ref, {
+        "storageUsedBytes": new_used
+    })
+    return True
 
 def verify_db_initialized():
     if db is None:
@@ -183,6 +221,18 @@ async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
     try:
         note_id = note.id or f"local_{uuid.uuid4().hex}"
         
+        # Enforce Storage Limits via Transaction
+        try:
+            file_size = note.fileSizeBytes or 102400 # Default 100KB for text notes
+            user_ref = db.collection("users").document(note.userId)
+            transaction = db.transaction()
+            await asyncio.to_thread(enforce_and_reserve_storage, transaction, user_ref, file_size)
+        except Exception as te:
+            if "Storage Limit Exceeded" in str(te):
+                raise HTTPException(status_code=403, detail="Storage Limit Exceeded")
+            else:
+                print(f"[Storage Check Warning] {te}")
+                
         normalized_tags = [t.lstrip('#').lower().strip() for t in (note.tags or []) if t.strip()]
         
         active_updates = []
@@ -249,7 +299,23 @@ async def update_note(note_id: str, note_update: dict):
 async def delete_note(note_id: str):
     verify_db_initialized()
     try:
-        await asyncio.to_thread(lambda: db.collection("cloud_notes").document(note_id).delete())
+        def _delete():
+            doc_ref = db.collection("cloud_notes").document(note_id)
+            doc_snap = doc_ref.get()
+            if doc_snap.exists:
+                data = doc_snap.to_dict()
+                file_size = data.get("fileSizeBytes") or 102400
+                user_id = data.get("userId")
+                
+                # Decrement storage
+                if user_id:
+                    user_ref = db.collection("users").document(user_id)
+                    transaction = db.transaction()
+                    decrement_storage(transaction, user_ref, file_size)
+                
+                # Delete note
+                doc_ref.delete()
+        await asyncio.to_thread(_delete)
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
