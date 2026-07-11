@@ -27,17 +27,21 @@ def extract_raw_docx_text(buffer: bytes) -> str:
 
 router = APIRouter(prefix="/extract/advanced", tags=["Advanced Extraction"])
 
-def update_job_progress(job_id: Optional[str], progress: int, status: str, state: str = "Extracting"):
+def update_job_progress(job_id: Optional[str], progress: int, status: str, state: str = "Extracting", extracted_text: Optional[str] = None):
     if not job_id or not db:
         return
     try:
-        db.collection("extraction_jobs").document(job_id).set({
+        update_data = {
             "progress": progress,
             "status": status,
             "state": state,
             "schemaVersion": 1,
             "updatedAt": datetime.utcnow().isoformat()
-        }, merge=True)
+        }
+        if extracted_text is not None:
+            update_data["extracted_text"] = extracted_text
+            
+        db.collection("extraction_jobs").document(job_id).set(update_data, merge=True)
     except Exception as e:
         print(f"[Progress Update Failed] {e}")
 
@@ -211,7 +215,7 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
         except HTTPException:
             raise
         except Exception as e:
-            update_job_progress(job_id, 0, f"Text extraction failed: {str(e, state="Failed")}")
+            update_job_progress(job_id, 0, f"Text extraction failed: {str(e)}", state="Failed")
             raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
     # Cap at 8 chunks — sample evenly across the full document so we always
@@ -370,7 +374,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
     except Exception as e:
-        update_job_progress(job_id, 0, f"Failed: {str(e, state="Failed")}")
+        update_job_progress(job_id, 0, f"Failed: {str(e)}", state="Failed")
         complete_note_extraction(note_id, f"Extraction Failed: {str(e)}")
         asyncio.create_task(cleanup_job(job_id))
         if bucket:
@@ -430,7 +434,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
 
     response_text = "\n\n---\n\n".join(valid_results)
 
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=pdf.filename)
     asyncio.create_task(cleanup_job(job_id))
     return {
@@ -495,7 +499,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found. Ensure the Word document contains text.")
     except Exception as e:
-        update_job_progress(job_id, 0, f"Failed: {str(e, state="Failed")}")
+        update_job_progress(job_id, 0, f"Failed: {str(e)}", state="Failed")
         complete_note_extraction(note_id, f"Extraction Failed: {str(e)}")
         asyncio.create_task(cleanup_job(job_id))
         if bucket:
@@ -554,7 +558,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
 
     response_text = "\n\n---\n\n".join(valid_results)
 
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=document.filename)
     asyncio.create_task(cleanup_job(job_id))
     return {
@@ -596,10 +600,10 @@ async def extract_ocr(req: OCRRequest):
         if not extracted_text:
             raise Exception("Vision Core failed to render text from the visual payload array.")
             
-        update_job_progress(req.jobId, 100, "OCR Extraction complete!", state="Completed")
+        update_job_progress(req.jobId, 100, "OCR Extraction complete!", state="Completed", extracted_text=extracted_text)
         complete_note_extraction(req.noteId, extracted_text)
         return {"text": extracted_text}
     except Exception as e:
-        update_job_progress(req.jobId, 0, f"Failed: {str(e, state="Failed")}")
+        update_job_progress(req.jobId, 0, f"Failed: {str(e)}", state="Failed")
         complete_note_extraction(req.noteId, f"OCR Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
