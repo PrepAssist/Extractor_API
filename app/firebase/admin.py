@@ -10,20 +10,26 @@ def get_firebase_app():
     if _app is not None:
         return _app
     
-    # Adding a try-except here so the server doesn't crash 
-    # immediately if the JSON isn't placed yet.
     try:
+        # Try explicit service account JSON from env var first
         if settings.FIREBASE_SERVICE_ACCOUNT_JSON:
             cert_dict = json.loads(settings.FIREBASE_SERVICE_ACCOUNT_JSON)
             cred = credentials.Certificate(cert_dict)
-        else:
+        elif settings.GOOGLE_APPLICATION_CREDENTIALS and settings.GOOGLE_APPLICATION_CREDENTIALS != "./firebase-service-account.json":
             cred = credentials.Certificate(settings.GOOGLE_APPLICATION_CREDENTIALS)
-            
+        else:
+            # On Cloud Run: use Application Default Credentials (automatic, no JSON needed)
+            import google.auth
+            google_creds, _ = google.auth.default(
+                scopes=["https://www.googleapis.com/auth/cloud-platform"]
+            )
+            cred = credentials.ApplicationDefault()
+
         _app = firebase_admin.initialize_app(
             cred,
             {
-                "projectId": settings.FIREBASE_PROJECT_ID,
-                "storageBucket": settings.FIREBASE_STORAGE_BUCKET
+                "projectId": settings.FIREBASE_PROJECT_ID or "prepassist-v2",
+                "storageBucket": settings.FIREBASE_STORAGE_BUCKET or "prepassist-v2.firebasestorage.app"
             }
         )
     except Exception as e:
