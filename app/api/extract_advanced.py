@@ -298,6 +298,18 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     if not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF")
         
+    # Idempotency Check
+    if note_id and db:
+        try:
+            doc_snap = await asyncio.to_thread(lambda: db.collection("cloud_notes").document(note_id).get())
+            if doc_snap.exists:
+                data = doc_snap.to_dict()
+                if data.get("isExtracting") is False and data.get("content") and "AI is analyzing" not in data.get("content"):
+                    print(f"Note {note_id} already extracted, skipping duplicate processing.")
+                    return {"text": data.get("content")}
+        except Exception as e:
+            print(f"[Idempotency Check Error] {e}")
+            
     update_job_progress(job_id, 10, "Initializing and caching document...")
     buffer = await pdf.read()
     
@@ -338,6 +350,12 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
             raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
     except Exception as e:
         update_job_progress(job_id, 0, f"Failed: {str(e)}")
+        complete_note_extraction(note_id, f"Extraction Failed: {str(e)}")
+        if bucket:
+            try:
+                await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
+            except Exception as del_err:
+                print(f"[Storage Cleanup Error] {del_err}")
         raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
@@ -380,6 +398,11 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     if not valid_results:
         update_job_progress(job_id, 0, "AI generation failed for all sections.")
         complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
+        if bucket:
+            try:
+                await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
+            except Exception as del_err:
+                print(f"[Storage Cleanup Error] {del_err}")
         raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
 
     response_text = "\n\n---\n\n".join(valid_results)
