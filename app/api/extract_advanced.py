@@ -61,6 +61,10 @@ class OCRRequest(BaseModel):
     jobId: Optional[str] = None
     noteId: Optional[str] = None
 
+class NewspaperRequest(BaseModel):
+    fileUrl: str
+    provider: str
+
 def complete_note_extraction(note_id: Optional[str], text: str, title: Optional[str] = None):
     if not note_id or not db:
         return
@@ -136,16 +140,17 @@ except ImportError:
     _HAS_JSON_REPAIR = False
 
 
-async def process_chunk(chunk_text: str, index: int, api_key: str):
+async def process_chunk(chunk_text: str, index: int, api_key: str, allowed_subjects_str: str = None):
     # Keep each chunk small so Gemini output doesn't get truncated mid-JSON
     # 25K chars produces ~6-8K token responses — safely within the 8192 token output limit
+    allowed_list = allowed_subjects_str if allowed_subjects_str else '"Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology"'
     prompt = f"""You are an expert UPSC instructor. Classify this PDF extract into UPSC subjects.
 
-ALLOWED SUBJECTS (use EXACT keys): "Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology"
+ALLOWED SUBJECTS (use EXACT keys): {allowed_list}
 
 RULES:
 1. Output ONLY a raw JSON object — no markdown fences, no backticks, no explanation.
-2. Keys MUST be from the allowed subjects list above.
+2. Keys MUST be from the allowed subjects list above. IF A TOPIC IS NOT IN THE ALLOWED SUBJECTS LIST, DO NOT CREATE IT. MAPPING IT TO THE CLOSEST EXISTING SUBJECT IS PREFERRED OVER OMITTING.
 3. Values MUST be detailed Markdown study notes preserving all facts from the original text.
 4. Omit subjects with no relevant data.
 5. Keep Markdown values concise — use bullet points where appropriate to avoid token overflow.
@@ -194,7 +199,7 @@ OUTPUT (raw JSON only):"""
 
 
 @router.post("/pdf-split")
-async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] = Form(None)):
+async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] = Form(None), allowed_subjects: Optional[str] = Form(None)):
     if not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF")
 
@@ -245,9 +250,9 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     completed_chunks = 0
     total_chunks = len(text_chunks)
 
-    async def process_chunk_with_progress(chunk, index, api_key):
+    async def process_chunk_with_progress(chunk, index, api_key, allowed_subjects_str):
         nonlocal completed_chunks
-        res = await process_chunk(chunk, index, api_key)
+        res = await process_chunk(chunk, index, api_key, allowed_subjects_str)
         completed_chunks += 1
         pct = 15 + int((completed_chunks / total_chunks) * 75)
         update_job_progress(job_id, pct, f"Processing subject categories... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
@@ -255,7 +260,7 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
         return res
 
     print(f"Processing {total_chunks} chunks in parallel with dynamic progress tracking...")
-    tasks = [process_chunk_with_progress(chunk, i, api_key) for i, chunk in enumerate(text_chunks)]
+    tasks = [process_chunk_with_progress(chunk, i, api_key, allowed_subjects) for i, chunk in enumerate(text_chunks)]
     results = await asyncio.gather(*tasks)
 
     # Matrix Merging
@@ -607,3 +612,116 @@ async def extract_ocr(req: OCRRequest):
         update_job_progress(req.jobId, 0, f"Failed: {str(e)}", state="Failed")
         complete_note_extraction(req.noteId, f"OCR Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
+
+
+@router.post("/newspaper")
+async def process_newspaper(req: NewspaperRequest):
+    import httpx
+    
+    # 1. Download PDF natively bypassing Next.js constraints
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(req.fileUrl, timeout=60.0)
+            resp.raise_for_status()
+            buffer = resp.content
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to download PDF: {str(e)}")
+
+    # 2. Extract Text using PyMuPDF (fitz)
+    try:
+        extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
+        if not extracted_text or len(extracted_text.strip()) < 50:
+            raise HTTPException(status_code=400, detail="No readable text found in PDF via OCR fallback.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
+
+    # 3. Truncate extracted text for Context window (~100k chars for fast Gemini processing)
+    if len(extracted_text) > 100000:
+        extracted_text = extracted_text[:100000]
+
+    api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+    
+    if not api_key and not openrouter_key:
+        raise HTTPException(status_code=500, detail="Both Google API and OpenRouter API keys are missing.")
+
+    prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
+Extract the MOST EXHAUSTIVE, critical high-yield topics from this newspaper's text.
+You MUST extract a MINIMUM of 10 to 12 completely distinct, highly important articles. 
+
+You MUST output your ENTIRE response as a RAW JSON array of objects.
+Each object MUST have:
+- title (String): The exact UPSC Syllabus topic name.
+- tags (Array of Strings): e.g. ["GS2", "International Relations"].
+- content (String): A detailed UPSC Mains analysis.
+
+Format using explicit sub-headings within the 'content' string."""
+
+    result_text = ""
+    
+    try:
+        if not api_key:
+            raise ValueError("Google API Key missing, jumping to OpenRouter fallback.")
+            
+        client = genai.Client(api_key=api_key)
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=f"{prompt}\n\nTEXT:\n{extracted_text}",
+                config=genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                )
+            ),
+            timeout=120.0
+        )
+        result_text = response.text.strip() if response.text else ""
+    except Exception as gError:
+        print(f"Gemini Processing Failed: {gError}. Initiating OpenRouter Fallback...")
+        if not openrouter_key:
+            raise HTTPException(status_code=500, detail=f"Gemini Validation Crash: {gError}. No OpenRouter fallback available.")
+            
+        try:
+            async with httpx.AsyncClient() as client:
+                or_resp = await client.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {openrouter_key}"},
+                    json={
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [
+                            {"role": "system", "content": "You are a top-tier UPSC Civil Services Examiner."},
+                            {"role": "user", "content": f"{prompt}\n\nTEXT:\n{extracted_text}"}
+                        ]
+                    },
+                    timeout=120.0
+                )
+                or_resp.raise_for_status()
+                or_data = or_resp.json()
+                result_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+        except Exception as orError:
+            raise HTTPException(status_code=500, detail=f"Both primary Gemini and OpenRouter fallback failed: {orError}")
+
+    if not result_text:
+        raise HTTPException(status_code=500, detail="The AI successfully read the document but output 0 items!")
+
+    # JSON Sanitization 
+    try:
+        import re
+        text = re.sub(r'^```(?:json)?\s*', '', result_text, flags=re.IGNORECASE)
+        text = re.sub(r'\s*```$', '', text).strip()
+        
+        if _HAS_JSON_REPAIR:
+            parsed = _json_repair.loads(text)
+        else:
+            parsed = json.loads(text)
+            
+        if isinstance(parsed, dict) and "results" in parsed:
+            parsed = parsed["results"]
+            
+        if not isinstance(parsed, list):
+            parsed = [parsed]
+            
+        return {"results": parsed}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to parse AI output into JSON: {str(e)}")
