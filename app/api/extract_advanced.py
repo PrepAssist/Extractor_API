@@ -11,13 +11,13 @@ import io
 from google import genai
 from google.genai import types as genai_types
 from datetime import datetime
-from pydantic import BaseModel
-
+from pydantic import BaseModel, Field
 from app.firebase.firestore import db
 from app.firebase.storage import bucket
 from app.config.settings import settings
 import uuid
 import mimetypes
+from app.utils import clean_newspaper_text, score_and_filter_upsc_content
 
 
 def extract_raw_docx_text(buffer: bytes) -> str:
@@ -614,9 +614,45 @@ async def extract_ocr(req: OCRRequest):
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
 
 
+class UPSCArticle(BaseModel):
+    title: str = Field(description="The exact UPSC Syllabus topic name.")
+    tags: list[str] = Field(description="Syllabus tags (e.g. ['GS2', 'Polity']).")
+    content: str = Field(description="A concise UPSC Mains analytical summary.")
+
+class UPSCArticleList(BaseModel):
+    results: list[UPSCArticle]
+
+_ocr_engine_instance = None
+
+def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 12) -> str:
+    """Pillar 5: Zero-Cost Local OCR Fallback using PyMuPDF rendering & RapidOCR (PaddleOCR port)."""
+    global _ocr_engine_instance
+    doc = fitz.open(stream=buffer, filetype="pdf")
+    ocr_text = ""
+    try:
+        if _ocr_engine_instance is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine_instance = RapidOCR()
+            
+        pages_to_process = min(len(doc), max_pages)
+        for page_num in range(pages_to_process):
+            page = doc[page_num]
+            pix = page.get_pixmap(dpi=150)
+            img_bytes = pix.tobytes("jpg")
+            result, _ = _ocr_engine_instance(img_bytes)
+            if result:
+                for line in result:
+                    ocr_text += line[1] + "\n"
+    except Exception as e:
+        print(f"[Local OCR Fallback Warning] {e}")
+    finally:
+        doc.close()
+    return ocr_text
+
 @router.post("/newspaper")
 async def process_newspaper(req: NewspaperRequest):
     import httpx
+    import re
     
     # 1. Download PDF natively bypassing Next.js constraints
     try:
@@ -630,16 +666,21 @@ async def process_newspaper(req: NewspaperRequest):
     # 2. Extract Text using PyMuPDF (fitz)
     try:
         extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
+        # Pillar 5: Zero-cost local OCR fallback for scanned PDFs
         if not extracted_text or len(extracted_text.strip()) < 50:
-            raise HTTPException(status_code=400, detail="No readable text found in PDF via OCR fallback.")
+            print("[Pillar 5] No readable embedded text found in PDF. Engaging Zero-Cost Local RapidOCR Fallback...")
+            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 12)
+            
+        if not extracted_text or len(extracted_text.strip()) < 50:
+            raise HTTPException(status_code=400, detail="No readable text found in PDF even after OCR fallback.")
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
-    # 3. Truncate extracted text for Context window (~100k chars for fast Gemini processing)
-    if len(extracted_text) > 100000:
-        extracted_text = extracted_text[:100000]
+    # 3. Pillar 1 & 2: Local Regex Noise Cleaner & UPSC Keyword Scorer
+    cleaned_text = clean_newspaper_text(extracted_text)
+    filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=20000)
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     openrouter_key = os.environ.get("OPENROUTER_API_KEY")
@@ -647,51 +688,104 @@ async def process_newspaper(req: NewspaperRequest):
     if not api_key and not openrouter_key:
         raise HTTPException(status_code=500, detail="Both Google API and OpenRouter API keys are missing.")
 
+    client = genai.Client(api_key=api_key) if api_key else None
+
+    # 4. Pillar 4: 2-Stage Pipeline (Headline Screening -> Deep Synthesis)
+    synthesis_payload = filtered_text
+    paragraphs = [p.strip() for p in filtered_text.split("\n\n") if len(p.strip()) > 50]
+
+    if client and len(paragraphs) > 10:
+        try:
+            previews = [f"[{i+1}] {p[:150]}..." for i, p in enumerate(paragraphs)]
+            preview_block = "\n".join(previews)
+            stage1_prompt = f"""You are a UPSC Examiner analyzing article headlines/openers from {req.provider}:
+{preview_block}
+
+Select the top 8 to 10 most critical article numbers for UPSC Mains examination."""
+            
+            stage1_resp = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model='gemini-2.5-flash',
+                    contents=stage1_prompt,
+                    config=genai_types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=list[int]
+                    )
+                ),
+                timeout=30.0
+            )
+            if stage1_resp.text:
+                raw_s1 = stage1_resp.text.strip()
+                if raw_s1.startswith("```"):
+                    raw_s1 = re.sub(r'^```(?:json)?\s*', '', raw_s1, flags=re.IGNORECASE)
+                    raw_s1 = re.sub(r'\s*```$', '', raw_s1).strip()
+                selected_indices = json.loads(raw_s1)
+                if isinstance(selected_indices, list) and len(selected_indices) >= 3:
+                    valid_indices = []
+                    for idx in selected_indices:
+                        try:
+                            val = int(idx)
+                            if 1 <= val <= len(paragraphs):
+                                valid_indices.append(val)
+                        except (ValueError, TypeError):
+                            continue
+                    if valid_indices:
+                        selected_paragraphs = [paragraphs[i-1] for i in valid_indices]
+                        synthesis_payload = "\n\n".join(selected_paragraphs)
+                        print(f"[Pillar 4] Stage 1 screened {len(paragraphs)} articles down to top {len(selected_paragraphs)} selected articles.")
+        except Exception as stage1_err:
+            print(f"[Pillar 4 Stage 1 Warning] {stage1_err}. Proceeding with full filtered payload.")
+            synthesis_payload = filtered_text
+
+    # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract the MOST EXHAUSTIVE, critical high-yield topics from this newspaper's text.
-You MUST extract a MINIMUM of 10 to 12 completely distinct, highly important articles. 
-
-You MUST output your ENTIRE response as a RAW JSON array of objects.
-Each object MUST have:
-- title (String): The exact UPSC Syllabus topic name.
-- tags (Array of Strings): e.g. ["GS2", "International Relations"].
-- content (String): A detailed UPSC Mains analysis.
-
-Format using explicit sub-headings within the 'content' string."""
+Extract 8 to 10 distinct, high-yield UPSC topics from this pre-filtered text.
+Keep contents concise, analytical, and structured with sub-headings. Focus strictly on exam-relevant details."""
 
     result_text = ""
+    parsed_results = []
     
     try:
         if not api_key:
             raise ValueError("Google API Key missing, jumping to OpenRouter fallback.")
             
-        client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
                 model='gemini-2.5-flash',
-                contents=f"{prompt}\n\nTEXT:\n{extracted_text}",
+                contents=f"{prompt}\n\nTEXT:\n{synthesis_payload}",
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
+                    response_schema=UPSCArticleList
                 )
             ),
             timeout=120.0
         )
         result_text = response.text.strip() if response.text else ""
+        if result_text:
+            if result_text.startswith("```"):
+                result_text = re.sub(r'^```(?:json)?\s*', '', result_text, flags=re.IGNORECASE)
+                result_text = re.sub(r'\s*```$', '', result_text).strip()
+            parsed = json.loads(result_text)
+            if isinstance(parsed, dict) and "results" in parsed:
+                parsed_results = parsed["results"]
+            elif isinstance(parsed, list):
+                parsed_results = parsed
     except Exception as gError:
         print(f"Gemini Processing Failed: {gError}. Initiating OpenRouter Fallback...")
         if not openrouter_key:
             raise HTTPException(status_code=500, detail=f"Gemini Validation Crash: {gError}. No OpenRouter fallback available.")
             
         try:
-            async with httpx.AsyncClient() as client:
-                or_resp = await client.post(
+            async with httpx.AsyncClient() as client_or:
+                or_resp = await client_or.post(
                     "https://openrouter.ai/api/v1/chat/completions",
                     headers={"Authorization": f"Bearer {openrouter_key}"},
                     json={
                         "model": "openai/gpt-4o-mini",
+                        "response_format": { "type": "json_schema", "json_schema": { "name": "upsc_articles", "schema": UPSCArticleList.model_json_schema() } },
                         "messages": [
-                            {"role": "system", "content": "You are a top-tier UPSC Civil Services Examiner."},
-                            {"role": "user", "content": f"{prompt}\n\nTEXT:\n{extracted_text}"}
+                            {"role": "system", "content": "You are a top-tier UPSC Civil Services Examiner. Return a JSON object with a 'results' array."},
+                            {"role": "user", "content": f"{prompt}\n\nTEXT:\n{synthesis_payload}"}
                         ]
                     },
                     timeout=120.0
@@ -699,29 +793,19 @@ Format using explicit sub-headings within the 'content' string."""
                 or_resp.raise_for_status()
                 or_data = or_resp.json()
                 result_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                if result_text:
+                    if result_text.startswith("```"):
+                        result_text = re.sub(r'^```(?:json)?\s*', '', result_text, flags=re.IGNORECASE)
+                        result_text = re.sub(r'\s*```$', '', result_text).strip()
+                    parsed = json.loads(result_text)
+                    if isinstance(parsed, dict) and "results" in parsed:
+                        parsed_results = parsed["results"]
+                    elif isinstance(parsed, list):
+                        parsed_results = parsed
         except Exception as orError:
             raise HTTPException(status_code=500, detail=f"Both primary Gemini and OpenRouter fallback failed: {orError}")
 
-    if not result_text:
+    if not parsed_results:
         raise HTTPException(status_code=500, detail="The AI successfully read the document but output 0 items!")
 
-    # JSON Sanitization 
-    try:
-        import re
-        text = re.sub(r'^```(?:json)?\s*', '', result_text, flags=re.IGNORECASE)
-        text = re.sub(r'\s*```$', '', text).strip()
-        
-        if _HAS_JSON_REPAIR:
-            parsed = _json_repair.loads(text)
-        else:
-            parsed = json.loads(text)
-            
-        if isinstance(parsed, dict) and "results" in parsed:
-            parsed = parsed["results"]
-            
-        if not isinstance(parsed, list):
-            parsed = [parsed]
-            
-        return {"results": parsed}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to parse AI output into JSON: {str(e)}")
+    return {"results": parsed_results}

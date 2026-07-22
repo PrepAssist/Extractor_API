@@ -12,9 +12,11 @@ from app.services.response_parser import parse
 
 load_dotenv()
 
-client = genai.Client(
-    api_key=os.getenv("GEMINI_API_KEY")
-)
+def _get_genai_client():
+    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_GENERATIVE_AI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not key:
+        return None
+    return genai.Client(api_key=key)
 
 
 class LLMService:
@@ -26,6 +28,10 @@ class LLMService:
         request: GenerationRequest
 
     ) -> GenerationResponse:
+
+        client = _get_genai_client()
+        if not client:
+            raise ValueError("Google Gemini API Key is missing in environment variables.")
 
         response = client.models.generate_content(
 
