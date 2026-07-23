@@ -614,19 +614,31 @@ async def extract_ocr(req: OCRRequest):
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
 
 
-class UPSCArticle(BaseModel):
-    title: str = Field(description="The exact UPSC Syllabus topic name.")
-    tags: list[str] = Field(description="Syllabus tags (e.g. ['GS2', 'Polity']).")
-    content: str = Field(description="A concise UPSC Mains analytical summary.")
-
-class UPSCArticleList(BaseModel):
-    results: list[UPSCArticle]
+RAW_UPSC_SCHEMA_DICT = {
+    'type': 'OBJECT',
+    'properties': {
+        'results': {
+            'type': 'ARRAY',
+            'items': {
+                'type': 'OBJECT',
+                'properties': {
+                    'title': {'type': 'STRING', 'description': 'The exact UPSC Syllabus topic name.'},
+                    'tags': {'type': 'ARRAY', 'items': {'type': 'STRING'}, 'description': 'Syllabus tags'},
+                    'content': {'type': 'STRING', 'description': 'A concise UPSC Mains analytical summary.'}
+                },
+                'required': ['title', 'tags', 'content']
+            }
+        }
+    },
+    'required': ['results']
+}
 
 _ocr_engine_instance = None
 
-def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 12) -> str:
+def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 6) -> str:
     """Pillar 5: Zero-Cost Local OCR Fallback using PyMuPDF rendering & RapidOCR (PaddleOCR port)."""
     global _ocr_engine_instance
+    import gc
     doc = fitz.open(stream=buffer, filetype="pdf")
     ocr_text = ""
     try:
@@ -637,12 +649,13 @@ def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 12) -> str:
         pages_to_process = min(len(doc), max_pages)
         for page_num in range(pages_to_process):
             page = doc[page_num]
-            pix = page.get_pixmap(dpi=150)
+            pix = page.get_pixmap(dpi=100)
             img_bytes = pix.tobytes("jpg")
             result, _ = _ocr_engine_instance(img_bytes)
             if result:
                 for line in result:
                     ocr_text += line[1] + "\n"
+            gc.collect()
     except Exception as e:
         print(f"[Local OCR Fallback Warning] {e}")
     finally:
@@ -669,7 +682,7 @@ async def process_newspaper(req: NewspaperRequest):
         # Pillar 5: Zero-cost local OCR fallback for scanned PDFs
         if not extracted_text or len(extracted_text.strip()) < 50:
             print("[Pillar 5] No readable embedded text found in PDF. Engaging Zero-Cost Local RapidOCR Fallback...")
-            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 12)
+            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 6)
             
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found in PDF even after OCR fallback.")
@@ -709,7 +722,7 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
                     contents=stage1_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=list[int]
+                        response_schema={'type': 'ARRAY', 'items': {'type': 'INTEGER'}}
                     )
                 ),
                 timeout=30.0
@@ -755,7 +768,7 @@ Keep contents concise, analytical, and structured with sub-headings. Focus stric
                 contents=f"{prompt}\n\nTEXT:\n{synthesis_payload}",
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=UPSCArticleList
+                    response_schema=RAW_UPSC_SCHEMA_DICT
                 )
             ),
             timeout=120.0
@@ -782,7 +795,7 @@ Keep contents concise, analytical, and structured with sub-headings. Focus stric
                     headers={"Authorization": f"Bearer {openrouter_key}"},
                     json={
                         "model": "openai/gpt-4o-mini",
-                        "response_format": { "type": "json_schema", "json_schema": { "name": "upsc_articles", "schema": UPSCArticleList.model_json_schema() } },
+                        "response_format": { "type": "json_schema", "json_schema": { "name": "upsc_articles", "schema": RAW_UPSC_SCHEMA_DICT } },
                         "messages": [
                             {"role": "system", "content": "You are a top-tier UPSC Civil Services Examiner. Return a JSON object with a 'results' array."},
                             {"role": "user", "content": f"{prompt}\n\nTEXT:\n{synthesis_payload}"}
