@@ -140,6 +140,37 @@ except ImportError:
     _HAS_JSON_REPAIR = False
 
 
+def map_key_to_allowed_subject(key: str, valid_subjects: list) -> Optional[str]:
+    key_clean = key.strip().lower()
+    # 1. Exact match (case-insensitive)
+    for s in valid_subjects:
+        if key_clean == s.strip().lower():
+            return s
+            
+    # 2. Substring match
+    for s in valid_subjects:
+        s_clean = s.strip().lower()
+        if s_clean in key_clean or key_clean in s_clean:
+            return s
+            
+    # 3. Keyword mapping fallback
+    keywords = {
+        "Economy": ["economic", "economy", "fiscal", "inflation", "banking", "finance", "gdp", "budget", "taxation", "trade"],
+        "Polity": ["polity", "constitution", "governance", "parliament", "judiciary", "rights", "law", "article", "amendment"],
+        "History": ["history", "historical", "ancient", "medieval", "modern", "freedom", "british", "empire", "dynasty"],
+        "Geography": ["geography", "geographic", "climate", "monsoon", "river", "soil", "map", "ocean", "atmosphere"],
+        "Environment": ["environment", "ecology", "biodiversity", "climate change", "pollution", "forest", "wildlife", "conservation"],
+        "Science and Technology": ["science", "technology", "tech", "space", "biotech", "ai", "physics", "chemistry", "biology", "defense"],
+        "Art & Culture": ["art", "culture", "heritage", "monument", "dance", "music", "temple", "architecture", "painting"],
+        "Current Affairs": ["current", "affairs", "news", "event", "summit", "scheme", "policy", "index"]
+    }
+    for s in valid_subjects:
+        for kw in keywords.get(s, []):
+            if kw in key_clean:
+                return s
+                
+    return None
+
 async def process_chunk(chunk_text: str, index: int, api_key: str, allowed_subjects_str: str = None):
     # Keep each chunk small so Gemini output doesn't get truncated mid-JSON
     # 25K chars produces ~6-8K token responses — safely within the 8192 token output limit
@@ -187,7 +218,24 @@ OUTPUT (raw JSON only):"""
             parsed = json.loads(result_text)
 
         if isinstance(parsed, dict):
-            return parsed
+            # Parse allowed subjects list cleanly
+            if allowed_subjects_str:
+                valid_subjects = [s.strip().strip('"').strip("'") for s in allowed_subjects_str.split(",") if s.strip()]
+            else:
+                valid_subjects = ["Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology", "Current Affairs"]
+            
+            sanitized = {}
+            for raw_k, val in parsed.items():
+                matched_subject = map_key_to_allowed_subject(raw_k, valid_subjects)
+                if matched_subject:
+                    if matched_subject not in sanitized:
+                        sanitized[matched_subject] = val
+                    else:
+                        sanitized[matched_subject] += "\n\n" + str(val)
+                else:
+                    print(f"[SUBJECT SANITIZER] Dropped unmapped topic key '{raw_k}' to enforce strict Core Subject constraint.")
+            return sanitized
+
         print(f"Chunk {index + 1} returned non-dict: {type(parsed)}")
         return {}
     except asyncio.TimeoutError:
