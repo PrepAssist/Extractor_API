@@ -32,6 +32,11 @@ from app.api.extract import extract_file
 import shutil
 import tempfile
 import os
+import hashlib
+import json
+
+XRAY_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "cache_storage")
+os.makedirs(XRAY_CACHE_DIR, exist_ok=True)
 
 @router.post("/process-file", dependencies=[Depends(require_permission(Scope.DOCUMENT_READ))])
 async def xray_process_file(
@@ -41,13 +46,29 @@ async def xray_process_file(
     try:
         import mimetypes
         
+        file_bytes = await file.read()
+        if not file_bytes:
+            raise HTTPException(status_code=400, detail="Empty file provided.")
+
+        # Check SHA-256 X-Ray Server Cache
+        file_hash = hashlib.sha256(file_bytes).hexdigest()
+        cache_path = os.path.join(XRAY_CACHE_DIR, f"xray_{file_hash}_{subject or 'gen'}.json")
+        if os.path.exists(cache_path):
+            try:
+                with open(cache_path, "r", encoding="utf-8") as f:
+                    cached_result = json.load(f)
+                print(f"[XRAY CACHE HIT] SHA-256 hash {file_hash[:10]} found! Returning cached evaluation.")
+                return cached_result
+            except Exception as c_err:
+                print(f"[XRAY CACHE READ ERROR] {c_err}")
+
         # Save file to temp location
         suffix = os.path.splitext(file.filename)[1]
         if not suffix and file.content_type:
             suffix = mimetypes.guess_extension(file.content_type) or ""
             
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-            shutil.copyfileobj(file.file, temp_file)
+            temp_file.write(file_bytes)
             temp_path = temp_file.name
 
         # Extract text using existing extract module, but skip Pinecone ingestion
@@ -73,6 +94,15 @@ async def xray_process_file(
         
         # Add the extracted text so the UI knows what was found
         result["extracted_text"] = target_sentence
+        
+        # Save result to SHA-256 server cache
+        try:
+            with open(cache_path, "w", encoding="utf-8") as cache_file:
+                json.dump(result, cache_file, ensure_ascii=False)
+            print(f"[XRAY CACHE SAVE] Cached evaluation under SHA-256 hash {file_hash[:10]}")
+        except Exception as cache_write_err:
+            print(f"[XRAY CACHE SAVE ERROR] {cache_write_err}")
+
         return result
         
     except HTTPException:

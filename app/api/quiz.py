@@ -1,6 +1,8 @@
 import os
 import json
 import base64
+import hashlib
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Body
 from typing import Optional, List, Dict, Any
 from google import genai
@@ -13,6 +15,9 @@ from app.auth.scopes import Scope
 from app.api.extract_advanced import update_job_progress
 
 router = APIRouter(tags=["quiz"])
+
+QUIZ_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "cache_storage")
+os.makedirs(QUIZ_CACHE_DIR, exist_ok=True)
 
 @router.post("/process-pdf", dependencies=[Depends(require_permission(Scope.QUIZ_USE))])
 async def process_pdf(
@@ -45,6 +50,19 @@ async def process_pdf(
         print("ERROR: PDF bytes are empty.")
         update_job_progress(job_id, 0, "Empty PDF provided")
         raise HTTPException(status_code=400, detail="Empty PDF provided")
+
+    # Check Server-Side SHA-256 Binary Hash Cache
+    file_hash = hashlib.sha256(pdf_bytes).hexdigest()
+    cache_path = os.path.join(QUIZ_CACHE_DIR, f"quiz_{file_hash}_{language}.json")
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                cached_questions = json.load(f)
+            print(f"[EXTRACTOR CACHE HIT] SHA-256 hash {file_hash[:10]} found! Returning {len(cached_questions)} questions instantly.")
+            update_job_progress(job_id, 100, f"Done! {len(cached_questions)} questions loaded from server cache.")
+            return {"results": cached_questions, "cached": True}
+        except Exception as cache_err:
+            print(f"[EXTRACTOR CACHE READ ERROR] {cache_err}")
 
     # Extract text natively
     print("Opening PDF with fitz (PyMuPDF)...")
@@ -297,6 +315,16 @@ TEXT CONTENT CHUNK:
             all_questions = all_questions[:MAX_QUESTIONS]
 
         print(f"Final: {len(all_questions)} questions (target {MIN_QUESTIONS}-{MAX_QUESTIONS}).")
+        
+        # Save to Server-Side SHA-256 Cache
+        if all_questions and len(all_questions) > 0:
+            try:
+                with open(cache_path, "w", encoding="utf-8") as cache_file:
+                    json.dump(all_questions, cache_file, ensure_ascii=False)
+                print(f"[EXTRACTOR CACHE SAVE] Cached {len(all_questions)} questions under SHA-256 hash {file_hash[:10]}")
+            except Exception as cache_write_err:
+                print(f"[EXTRACTOR CACHE SAVE ERROR] {cache_write_err}")
+
         update_job_progress(job_id, 100, f"Done! {len(all_questions)} questions ready.")
         return {"results": all_questions}
 
