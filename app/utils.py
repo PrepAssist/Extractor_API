@@ -1,27 +1,71 @@
 import re
 
-UPSC_KEYWORDS = [
-    'heritage', 'architecture', 'monument', 'freedom struggle', 'revolt', 'renaissance',
-    'monsoon', 'cyclone', 'earthquake', 'tsunami', 'el nino', 'la nina', 'urbanisation',
-    'demography', 'migration', 'population', 'social empowerment', 'secularism',
-    'constitution', 'parliament', 'supreme court', 'high court', 'judiciary', 'judicial review',
-    'cabinet', 'bill', 'act', 'amendment', 'fundamental rights', 'dpsp', 'federalism',
-    'centre-state', 'lok sabha', 'rajya sabha', 'governance', 'niti aayog', 'election commission',
-    'cag', 'finance commission', 'panchayati raj', 'law commission', 'ordinance', 'tribunal',
-    'bilateral', 'diplomacy', 'summit', 'g20', 'brics', 'quad', 'asean', 'unsc', 'united nations',
-    'treaty', 'mou', 'geopolitics', 'indo-pacific', 'border dispute', 'sanctions', 'wto',
-    'poverty', 'hunger', 'malnutrition', 'public health', 'education policy', 'scheme', 'yojana',
-    'gdp', 'inflation', 'rbi', 'monetary policy', 'fiscal deficit', 'repo rate', 'npa',
-    'banking', 'gst', 'taxation', 'export', 'import', 'trade deficit', 'forex', 'fdi',
-    'agriculture', 'msp', 'farm policy', 'irrigation', 'manufacturing', 'infrastructure',
-    'climate change', 'cop28', 'cop29', 'unfccc', 'ipcc', 'biodiversity', 'pollution', 'aqi',
-    'renewable energy', 'solar energy', 'net zero', 'carbon emission', 'ramsar', 'national park',
-    'wildlife protection', 'deforestation', 'conservation', 'green hydrogen',
-    'isro', 'drdo', 'satellite', 'launch vehicle', 'missile', 'artificial intelligence',
-    'semiconductor', 'quantum computing', 'biotechnology', 'vaccine', 'cybersecurity',
-    'internal security', 'terrorism', 'left wing extremism', 'money laundering', 'coastal security',
-    'probity', 'transparency', 'accountability', 'corruption', 'e-governance', 'citizen charter'
-]
+UPSC_SUBJECT_CATEGORIES = {
+    'POLITY_GOVERNANCE': [
+        'constitution', 'parliament', 'supreme court', 'high court', 'judiciary', 'judicial review',
+        'collegium', 'executive', 'legislature', 'governor', 'speaker', 'cabinet', 'bill', 'act',
+        'amendment', 'fundamental rights', 'dpsp', 'federalism', 'centre-state', 'lok sabha',
+        'rajya sabha', 'niti aayog', 'election commission', 'cag', 'finance commission',
+        'panchayati raj', 'law commission', 'ordinance', 'tribunal', 'delimitation',
+        'constitutional bench', 'representation of people act', 'rpa', 'anti-defection'
+    ],
+    'ECONOMY_FINANCE': [
+        'gdp', 'inflation', 'rbi', 'monetary policy', 'fiscal deficit', 'repo rate', 'npa',
+        'banking', 'gst', 'taxation', 'export', 'import', 'trade deficit', 'forex', 'fdi',
+        'sebi', 'debt', 'capital expenditure', 'supply chain', 'manufacturing', 'msme',
+        'employment', 'labour reforms', 'current account deficit', 'disinvestment', 'fiscal policy'
+    ],
+    'AGRICULTURE_RURAL': [
+        'agriculture', 'msp', 'minimum support price', 'farm policy', 'farmers', 'crop yield',
+        'irrigation', 'fertilizer', 'pm kisan', 'agri-tech', 'procurement', 'food security',
+        'warehousing', 'apmc', 'organic farming', 'animal husbandry', 'horticulture',
+        'seed policy', 'kharif', 'rabi', 'soil health', 'pds', 'buffer stock'
+    ],
+    'ENVIRONMENT_GEOGRAPHY': [
+        'climate change', 'cop28', 'cop29', 'unfccc', 'ipcc', 'biodiversity', 'pollution', 'aqi',
+        'air quality', 'renewable energy', 'solar energy', 'net zero', 'carbon emission', 'ramsar',
+        'national park', 'wildlife protection', 'deforestation', 'conservation', 'green hydrogen',
+        'monsoon', 'cyclone', 'earthquake', 'tsunami', 'el nino', 'la nina', 'river basin',
+        'water stress', 'geography', 'landslide', 'soil degradation', 'glacier', 'extreme weather'
+    ],
+    'SCIENCE_TECH_DEFENSE': [
+        'isro', 'drdo', 'satellite', 'launch vehicle', 'missile', 'artificial intelligence',
+        'semiconductor', 'quantum computing', 'biotechnology', 'genomics', 'vaccine',
+        'cybersecurity', 'defense equipment', 'army', 'navy', 'air force', 'space exploration',
+        'nuclear energy', 'health research', 'deep tech', 'spacecraft', 'supercomputer'
+    ],
+    'HISTORY_CULTURE': [
+        'heritage', 'architecture', 'monument', 'freedom struggle', 'revolt', 'renaissance',
+        'archaeology', 'asi', 'excavation', 'museum', 'sculpture', 'painting', 'temple',
+        'ancient', 'medieval', 'unesco site', 'manuscript', 'classical dance', 'handicraft',
+        'literature', 'inscription', 'numismatics'
+    ],
+    'SOCIOLOGY_SOCIAL_ISSUES': [
+        'sociology', 'caste system', 'gender equality', 'women empowerment', 'child labor',
+        'elderly care', 'disability rights', 'social stratification', 'urban sociology',
+        'rural distress', 'kinship', 'social movements', 'secularism', 'communal harmony',
+        'poverty', 'hunger', 'malnutrition', 'public health', 'education policy', 'yojana',
+        'vulnerable sections', 'social empowerment', 'demography', 'migration'
+    ],
+    'ANTHROPOLOGY_TRIBAL': [
+        'anthropology', 'indigenous tribes', 'pvtg', 'pvtgs', 'tribal rights', 'forest rights act',
+        'anthropological study', 'human evolution', 'tribal welfare', 'ethnic groups',
+        'indigenous knowledge', 'tribal culture', 'scheduled tribes', 'ethnography',
+        'fifth schedule', 'sixth schedule', 'fra'
+    ],
+    'PUBLIC_ADMIN_ETHICS': [
+        'public administration', 'bureaucracy', 'administrative reforms', 'arc report',
+        'probity', 'transparency', 'accountability', 'corruption', 'e-governance',
+        'citizen charter', 'whistleblower', 'code of conduct', 'public service ethics',
+        'civil service neutrality', 'delegated legislation', 'good governance'
+    ],
+    'INTERNATIONAL_RELATIONS': [
+        'bilateral', 'diplomacy', 'summit', 'g20', 'brics', 'quad', 'asean', 'unsc', 'united nations',
+        'treaty', 'mou', 'geopolitics', 'indo-pacific', 'border dispute', 'sanctions', 'wto',
+        'internal security', 'terrorism', 'left wing extremism', 'money laundering',
+        'coastal security', 'maritime security'
+    ]
+}
 
 NOISE_PATTERNS = [
     r'------------------Page \(\d+\) Break------------------',
@@ -46,7 +90,8 @@ NOISE_PATTERNS = [
     r'Stock Market Update\s*:?\s*BSE\s*SENSEX\s*.*',
     r'Bullion Rates\s*:?\s*Gold\s*.*',
     r'Match Summary\s*:?\s*.*',
-    r'IPL \d+|Test Match|Premier League|T20 World Cup|Champions League'
+    r'IPL \d+|Test Match|Premier League|T20 World Cup|Champions League|Wimbledon|Olympics',
+    r'TIMES OF INDIA|THE HINDU|TH-DELHI|TH-MUMBAI|TH-CHENNAI|TOI CITY|TIMES NATION|ETIMES|PAGE 3'
 ]
 
 def clean_newspaper_text(raw_text: str) -> str:
@@ -85,7 +130,7 @@ def clean_newspaper_text(raw_text: str) -> str:
 
     return cleaned
 
-def score_and_filter_upsc_content(cleaned_text: str, target_max_chars: int = 20000) -> str:
+def score_and_filter_upsc_content(cleaned_text: str, target_max_chars: int = 22000) -> str:
     if not cleaned_text:
         return ""
     if len(cleaned_text) <= target_max_chars:
@@ -93,54 +138,93 @@ def score_and_filter_upsc_content(cleaned_text: str, target_max_chars: int = 200
 
     paragraphs = re.split(r'\n\n+', cleaned_text)
     
-    scored_chunks = []
+    category_buckets = {cat: [] for cat in UPSC_SUBJECT_CATEGORIES.keys()}
+    category_buckets['OTHER_UPSC'] = []
 
-    editorial_pattern = re.compile(r'\b(editorial|lead article|op-ed|perspective|analysis|policy|supreme court|parliament|governance|isro|rbi)\b', re.IGNORECASE)
+    editorial_pattern = re.compile(r'\b(editorial|lead article|op-ed|text & context|times evoke|perspective|analysis|policy|supreme court|parliament|governance|isro|rbi|niti aayog|cabinet)\b', re.IGNORECASE)
     noise_word_pattern = re.compile(r'\b(goal|wicket|stadium|match|trophy|actor|actress|box office|bollywood|police arrested|stolen|accident|vehicle)\b', re.IGNORECASE)
 
     for index, para in enumerate(paragraphs):
         text_lower = para.lower()
-        score = 0
+        highest_cat_hits = 0
+        primary_cat = 'OTHER_UPSC'
+        matched_cats = []
+        total_score = 0
 
-        # Check for keyword matches
-        for keyword in UPSC_KEYWORDS:
-            if keyword in text_lower:
-                score += 2
+        for cat_key, keywords in UPSC_SUBJECT_CATEGORIES.items():
+            cat_hits = sum(1 for kw in keywords if kw in text_lower)
+            if cat_hits > 0:
+                matched_cats.append(cat_key)
+                total_score += cat_hits * 2
+                if cat_hits > highest_cat_hits:
+                    highest_cat_hits = cat_hits
+                    primary_cat = cat_key
 
-        # Extra weight for editorial indicators
         if editorial_pattern.search(para):
-            score += 3
+            total_score += 4
 
-        # Penalize likely sports or local news paragraphs
         if noise_word_pattern.search(para):
-            score -= 5
+            total_score -= 6
 
-        # Keep chunks with positive score or significant length
-        if score > 0 or (len(para) > 200 and score >= 0):
-            scored_chunks.append({
+        if total_score > 0 or (len(para) > 200 and len(matched_cats) > 0):
+            chunk = {
                 'text': para.strip(),
-                'score': score,
-                'index': index
-            })
+                'score': max(total_score, 1),
+                'index': index,
+                'primary_category': primary_cat,
+                'matched_categories': matched_cats
+            }
+            category_buckets[primary_cat].append(chunk)
 
-    # Sort by score descending
-    scored_chunks.sort(key=lambda x: x['score'], reverse=True)
+    for cat_key in category_buckets:
+        category_buckets[cat_key].sort(key=lambda x: x['score'], reverse=True)
+
+    category_caps = {
+        'INTERNATIONAL_RELATIONS': 2,
+        'POLITY_GOVERNANCE': 4,
+        'ECONOMY_FINANCE': 4,
+        'AGRICULTURE_RURAL': 3,
+        'ENVIRONMENT_GEOGRAPHY': 4,
+        'SCIENCE_TECH_DEFENSE': 3,
+        'HISTORY_CULTURE': 3,
+        'SOCIOLOGY_SOCIAL_ISSUES': 3,
+        'ANTHROPOLOGY_TRIBAL': 3,
+        'PUBLIC_ADMIN_ETHICS': 3,
+        'OTHER_UPSC': 2
+    }
+
+    category_selected_counts = {cat: 0 for cat in category_caps.keys()}
+    category_order = [
+        'POLITY_GOVERNANCE', 'ECONOMY_FINANCE', 'AGRICULTURE_RURAL',
+        'ENVIRONMENT_GEOGRAPHY', 'SCIENCE_TECH_DEFENSE', 'HISTORY_CULTURE',
+        'SOCIOLOGY_SOCIAL_ISSUES', 'ANTHROPOLOGY_TRIBAL', 'PUBLIC_ADMIN_ETHICS',
+        'INTERNATIONAL_RELATIONS', 'OTHER_UPSC'
+    ]
 
     selected_chunks = []
     current_length = 0
+    added_in_pass = True
 
-    for chunk in scored_chunks:
-        if current_length + len(chunk['text']) > target_max_chars:
-            if current_length >= 12000:
-                break
-        selected_chunks.append(chunk)
-        current_length += len(chunk['text'])
+    while added_in_pass and current_length < target_max_chars:
+        added_in_pass = False
+        for cat_key in category_order:
+            bucket = category_buckets[cat_key]
+            max_allowed = category_caps.get(cat_key, 3)
+            already_picked = category_selected_counts[cat_key]
 
-    # Restore original linear reading order
+            if already_picked < max_allowed and len(bucket) > 0:
+                next_chunk = bucket.pop(0)
+                selected_chunks.append(next_chunk)
+                category_selected_counts[cat_key] += 1
+                current_length += len(next_chunk['text'])
+                added_in_pass = True
+
+                if current_length >= target_max_chars:
+                    break
+
     selected_chunks.sort(key=lambda x: x['index'])
-
     final_filtered_text = "\n\n".join(c['text'] for c in selected_chunks)
-    
-    print(f"[Newspaper Cleaner] Reduced raw text from {len(cleaned_text)} chars to {len(final_filtered_text)} chars (~{len(final_filtered_text) // 4} tokens).")
+
+    print(f"[Newspaper Cleaner] Multi-Subject Balanced Extraction: Reduced raw text from {len(cleaned_text)} to {len(final_filtered_text)} chars (~{len(final_filtered_text) // 4} tokens). Subject Breakdown: {category_selected_counts}")
 
     return final_filtered_text if len(final_filtered_text) > 500 else cleaned_text[:target_max_chars]
