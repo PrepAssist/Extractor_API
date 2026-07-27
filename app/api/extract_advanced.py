@@ -195,7 +195,7 @@ OUTPUT (raw JSON only):"""
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-2.5-flash',
+                model='gemini-1.5-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -253,6 +253,13 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
 
     update_job_progress(job_id, 5, "Uploading and reading PDF...", state="Queued")
     buffer = await pdf.read()
+
+    # 1. Check if the ENTIRE split result is already cached (instant skip!)
+    cached_split = await get_pdf_cache(buffer, 'ai_split')
+    if cached_split:
+        print("[PDF-SPLIT CACHE HIT] Entire split response found!")
+        update_job_progress(job_id, 100, "Loaded fully formatted notes from Server Cache instantly!", state="Completed")
+        return {"chunks": cached_split}
 
     update_job_progress(job_id, 10, "Extracting raw text from PDF...", state="Extracting")
     extracted_text = await get_pdf_cache(buffer, 'raw_text')
@@ -354,7 +361,7 @@ RAW EXTRACT PART {index + 1}:
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-2.5-flash',
+                model='gemini-1.5-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -391,6 +398,15 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     update_job_progress(job_id, 10, "Initializing and caching document...", state="Queued")
     buffer = await pdf.read()
     
+    # 1. Check if ENTIRE formatted notes are already cached (instant skip)
+    cached_ai = await get_pdf_cache(buffer, 'ai_general')
+    if cached_ai:
+        print("[PDF CACHE HIT] Entire AI-formatted notes found!")
+        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai)
+        complete_note_extraction(note_id, cached_ai, title=pdf.filename)
+        asyncio.create_task(cleanup_job(job_id))
+        return {"text": cached_ai}
+
     doc_id = job_id or str(uuid.uuid4())
     storage_path = f"uploads/pdfs/{doc_id}.pdf"
     
@@ -489,6 +505,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=pdf.filename)
+    await set_pdf_cache(buffer, 'ai_general', response_text)
     asyncio.create_task(cleanup_job(job_id))
     return {
         "text": response_text
@@ -516,6 +533,15 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
     update_job_progress(job_id, 10, "Initializing and caching document...", state="Queued")
     buffer = await document.read()
     
+    # 1. Check if ENTIRE formatted notes are already cached (instant skip)
+    cached_ai = await get_pdf_cache(buffer, 'ai_general')
+    if cached_ai:
+        print("[DOCX CACHE HIT] Entire AI-formatted notes found!")
+        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai)
+        complete_note_extraction(note_id, cached_ai, title=document.filename)
+        asyncio.create_task(cleanup_job(job_id))
+        return {"text": cached_ai}
+
     doc_id = job_id or str(uuid.uuid4())
     storage_path = f"uploads/docx/{doc_id}.docx"
     
@@ -613,6 +639,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=document.filename)
+    await set_pdf_cache(buffer, 'ai_general', response_text)
     asyncio.create_task(cleanup_job(job_id))
     return {
         "text": response_text
@@ -642,7 +669,7 @@ async def extract_ocr(req: OCRRequest):
     try:
         client = genai.Client(api_key=api_key)
         response = await client.aio.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-1.5-flash",
             contents=[
                 prompt,
                 genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
@@ -766,7 +793,7 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
             
             stage1_resp = await asyncio.wait_for(
                 client.aio.models.generate_content(
-                    model='gemini-2.5-flash',
+                    model='gemini-1.5-flash',
                     contents=stage1_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
@@ -812,7 +839,7 @@ Keep contents concise, analytical, and structured with sub-headings. Focus stric
             
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-2.5-flash',
+                model='gemini-1.5-flash',
                 contents=f"{prompt}\n\nTEXT:\n{synthesis_payload}",
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
