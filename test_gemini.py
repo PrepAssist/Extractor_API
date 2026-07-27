@@ -7,7 +7,7 @@ client = genai.Client(api_key=api_key)
 
 try:
     response = client.models.generate_content(
-        model='gemini-2.5-flash',
+        model='gemini-1.5-flash',
         contents="Hello",
         config=types.GenerateContentConfig(
             response_mime_type="application/json"
@@ -19,7 +19,7 @@ except Exception as e:
 
 try:
     response = client.models.generate_content(
-        model='gemini-2.5-flash',
+        model='gemini-1.5-flash',
         contents="Hello",
         config=types.GenerateContentConfig(
             response_mime_type="application/json",

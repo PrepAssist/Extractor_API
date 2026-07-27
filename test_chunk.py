@@ -11,7 +11,7 @@ async def process_chunk():
     
     try:
         response = client.models.generate_content(
-            model='gemini-2.5-flash',
+            model='gemini-1.5-flash',
             contents="Generate 2 UPSC MCQs.",
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",

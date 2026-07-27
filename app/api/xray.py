@@ -57,8 +57,12 @@ async def xray_process_file(
             try:
                 with open(cache_path, "r", encoding="utf-8") as f:
                     cached_result = json.load(f)
-                print(f"[XRAY CACHE HIT] SHA-256 hash {file_hash[:10]} found! Returning cached evaluation.")
-                return cached_result
+                if isinstance(cached_result, dict) and "I couldn't find relevant information" in cached_result.get("deep_dive", ""):
+                    print("[XRAY CACHE IGNORED] Cached result contains error state. Generating fresh.")
+                else:
+                    print(f"[XRAY CACHE HIT] SHA-256 hash {file_hash[:10]} found! Returning cached evaluation.")
+                    return cached_result
+
             except Exception as c_err:
                 print(f"[XRAY CACHE READ ERROR] {c_err}")
 

@@ -57,9 +57,9 @@ class XRayWorkflow:
 Here is the retrieved context from our verified database:
 {context_string}
 
-Analyze the sentence using ONLY the provided context from a {subject or 'UPSC'} perspective. 
-If the context is completely irrelevant and you cannot perform any analysis, you MUST output exactly: "I couldn't find relevant information in the indexed documents." for the deep_dive field.
-However, if you can analyze some aspects but certain fields (like history or references) are not explicitly mentioned in the context, do NOT output a generic error. Instead, synthesize a brief, relevant academic observation or state "Not explicitly mentioned in the provided context" while maintaining a professional, analytical tone. Do NOT hallucinate external facts not supported by the context.
+Analyze the sentence using the provided context from a {subject or 'UPSC'} perspective. 
+If the context is missing, irrelevant, or insufficient, you MUST seamlessly fallback to your own internal UPSC expert knowledge to provide a comprehensive analysis. Do NOT output error messages or state that the context is missing.
+For each field, synthesize a highly relevant academic observation, drawing from standard UPSC references, history, and current affairs. Do not leave fields blank.
 
 Generate a JSON object exactly containing these 5 string keys:
 1. "deep_dive": Explain the core depth based on context.
@@ -71,7 +71,7 @@ Generate a JSON object exactly containing these 5 string keys:
 Output ONLY raw parseable JSON without any markdown formatting or codeblocks.
 """
 
-        print(f"[X-Ray Workflow] Phase 5: Sending context to LLM Engine (gemini-2.5-flash)...")
+        print(f"[X-Ray Workflow] Phase 5: Sending context to LLM Engine (gemini-1.5-flash)...")
         req = GenerationRequest(
             prompt=extraction_prompt,
             model=LLMModel.GEMINI_FLASH,

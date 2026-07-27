@@ -21,7 +21,7 @@ async def main():
     
     print("Sending request...")
     response = await client.aio.models.generate_content(
-        model='gemini-2.5-flash',
+        model='gemini-1.5-flash',
         contents="Generate 1 multiple choice question about gravity.",
         config=genai_types.GenerateContentConfig(
             response_mime_type="application/json",

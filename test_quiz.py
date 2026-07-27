@@ -17,7 +17,7 @@ class QuestionSchema(typing.TypedDict):
     explanation: str
 
 async def main():
-    model = genai.GenerativeModel('gemini-2.5-flash')
+    model = genai.GenerativeModel('gemini-1.5-flash')
     try:
         response = await model.generate_content_async(
             "Generate 1 math question.",
