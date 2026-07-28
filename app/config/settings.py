@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     PORT: int = 8000
 
-    GEMINI_API_KEY: str
+    GEMINI_API_KEY: str = ""
 
     GOOGLE_APPLICATION_CREDENTIALS: str = "./firebase-service-account.json"
     FIREBASE_SERVICE_ACCOUNT_JSON: Optional[str] = None
