@@ -5,13 +5,16 @@ from typing import List, Dict, Any, Optional
 
 class RetrievalService:
     def __init__(self):
-        self.api_key = os.environ.get("PINECONE_API_KEY") or settings.PINECONE_API_KEY
-        if self.api_key:
-            self.pc = Pinecone(api_key=self.api_key)
-            self.index = self.pc.Index(settings.XRAY_INDEX)
-        else:
-            self.pc = None
-            self.index = None
+        self.pc = None
+        self.index = None
+
+    def _get_index(self):
+        if self.index is None:
+            self.api_key = os.environ.get("PINECONE_API_KEY") or settings.PINECONE_API_KEY
+            if self.api_key:
+                self.pc = Pinecone(api_key=self.api_key)
+                self.index = self.pc.Index(settings.XRAY_INDEX)
+        return self.index
 
     def search(self, vector: List[float], top_k: int = 20, subject: Optional[str] = None) -> List[Dict[str, Any]]:
         """
@@ -19,7 +22,8 @@ class RetrievalService:
         Returns a list of match dictionaries (including metadata and score).
         """
         import time
-        if not self.index:
+        index = self._get_index()
+        if not index:
             print("Pinecone is not configured.")
             return []
 
@@ -39,7 +43,7 @@ class RetrievalService:
 
         for attempt in range(1, max_attempts + 1):
             try:
-                search_results = self.index.query(
+                search_results = index.query(
                     vector=vector,
                     top_k=top_k,
                     include_metadata=True,
@@ -51,7 +55,7 @@ class RetrievalService:
                 # FALLBACK: If a filtered search yielded 0 results, fall back to searching all documents
                 if not matches and filter_dict:
                     print(f"[PINECONE RETRIEVAL] Filter {filter_dict} yielded 0 matches. Falling back to unfiltered query.")
-                    fallback_results = self.index.query(
+                    fallback_results = index.query(
                         vector=vector,
                         top_k=top_k,
                         include_metadata=True,
