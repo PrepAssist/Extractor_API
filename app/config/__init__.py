@@ -1,23 +1,13 @@
 from .settings import settings
-
-from .gemini import client as gemini
-
-from .pinecone import index
-
+from .gemini import get_client as get_gemini
+from .pinecone import get_pinecone_index as get_index
 from .gcs import get_bucket
-
 from .logging import logger
 
 __all__ = [
-
     "settings",
-
-    "gemini",
-
-    "index",
-
+    "get_gemini",
+    "get_index",
     "get_bucket",
-
     "logger"
-
 ]

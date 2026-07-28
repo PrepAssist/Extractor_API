@@ -1,4 +1,4 @@
-from app.pinecone.client import index
+from app.pinecone.client import get_index
 from app.config.settings import settings
 
 
@@ -11,6 +11,7 @@ def upload_vectors(vectors, namespace):
                 f"Expected {settings.RAG_DIMENSION} dimensions for RAG upload vector, got {len(val)}"
             )
 
+    index = get_index()
     index.upsert(
         vectors=vectors,
         namespace=namespace
