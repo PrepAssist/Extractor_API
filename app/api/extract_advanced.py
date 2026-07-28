@@ -91,46 +91,12 @@ def extract_raw_text(buffer: bytes) -> str:
     return text
 
 async def get_pdf_cache(buffer: bytes, cache_type: str):
-    if not db:
-        print("[PDF CACHE WARN] Firestore DB not initialized.")
-        return None
-        
-    hash_str = get_pdf_hash(buffer)
-    doc_id = f"{hash_str}_{cache_type}"
-    
-    try:
-        def _get():
-            return db.collection('global_pdf_cache').document(doc_id).get()
-        doc = await asyncio.to_thread(_get)
-        if doc.exists:
-            print(f"[PDF CACHE HIT] Successfully retrieved cached {cache_type} data for PDF {hash_str[:8]}...")
-            return doc.to_dict().get('payload')
-        print(f"[PDF CACHE MISS] No cached {cache_type} data for PDF {hash_str[:8]}...")
-        return None
-    except Exception as e:
-        print(f"[PDF CACHE ERROR] Failed to read from global cache: {e}")
-        return None
+    # Caching disabled by tech lead order
+    return None
 
 async def set_pdf_cache(buffer: bytes, cache_type: str, payload: dict | str):
-    if not db:
-        print("[PDF CACHE WARN] Firestore DB not initialized. Skipping cache write.")
-        return
-        
-    hash_str = get_pdf_hash(buffer)
-    doc_id = f"{hash_str}_{cache_type}"
-    
-    try:
-        def _set():
-            db.collection('global_pdf_cache').document(doc_id).set({
-                'hash': hash_str,
-                'type': cache_type,
-                'payload': payload,
-                'createdAt': datetime.utcnow()
-            })
-        await asyncio.to_thread(_set)
-        print(f"[PDF CACHE WRITE] Successfully cached {cache_type} data for PDF {hash_str[:8]}...")
-    except Exception as e:
-        print(f"[PDF CACHE ERROR] Failed to write to global cache: {e}")
+    # Caching disabled by tech lead order
+    pass
 
 
 try:
@@ -195,7 +161,7 @@ OUTPUT (raw JSON only):"""
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-1.5-flash',
+                model='gemini-3.5-flash-lite',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -267,6 +233,10 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     if not extracted_text:
         try:
             extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
+            if not extracted_text or len(extracted_text.strip()) < 50:
+                print("No readable embedded text found in PDF-split. Engaging OCR Fallback...")
+                extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 20)
+                
             if not extracted_text or len(extracted_text.strip()) < 50:
                 update_job_progress(job_id, 0, "No readable text found in PDF.", state="Failed")
                 raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
@@ -361,7 +331,7 @@ RAW EXTRACT PART {index + 1}:
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-1.5-flash',
+                model='gemini-3.5-flash-lite',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -440,6 +410,10 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     update_job_progress(job_id, 30, "Extracting raw text using OCR pipeline...", state="Extracting")
     try:
         extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
+        if not extracted_text or len(extracted_text.strip()) < 50:
+            print("No readable embedded text found in PDF. Engaging OCR Fallback...")
+            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 20)
+            
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
     except Exception as e:
@@ -669,7 +643,7 @@ async def extract_ocr(req: OCRRequest):
     try:
         client = genai.Client(api_key=api_key)
         response = await client.aio.models.generate_content(
-            model="gemini-1.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=[
                 prompt,
                 genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
@@ -793,7 +767,7 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
             
             stage1_resp = await asyncio.wait_for(
                 client.aio.models.generate_content(
-                    model='gemini-1.5-flash',
+                    model='gemini-3.5-flash-lite',
                     contents=stage1_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
@@ -839,7 +813,7 @@ Keep contents concise, analytical, and structured with sub-headings. Focus stric
             
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-1.5-flash',
+                model='gemini-3.5-flash-lite',
                 contents=f"{prompt}\n\nTEXT:\n{synthesis_payload}",
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",

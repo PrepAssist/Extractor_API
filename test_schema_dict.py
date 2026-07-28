@@ -33,7 +33,7 @@ async def main():
     client = genai.Client(api_key=api_key)
     print("Testing dict schema...")
     response = await client.aio.models.generate_content(
-        model='gemini-1.5-flash',
+        model='gemini-3.5-flash-lite',
         contents="Generate 1 multiple choice question about gravity.",
         config=genai_types.GenerateContentConfig(
             response_mime_type="application/json",
