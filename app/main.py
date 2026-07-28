@@ -1,3 +1,5 @@
+print(">>> STARTING PREPASSIST EXTRACTOR API SERVER <<<", flush=True)
+
 from fastapi import FastAPI
 from app.api import upload, ask, chat
 import app.agents.startup
