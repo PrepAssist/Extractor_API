@@ -1,4 +1,4 @@
-from app.pinecone.client import index
+from app.pinecone.client import get_index
 from app.config.settings import settings
 
 
@@ -17,6 +17,7 @@ def search_vectors(
             f"Expected {settings.RAG_DIMENSION} dimensions for RAG search vector, got {len(vector)}"
         )
 
+    index = get_index()
     results = index.query(
 
         vector=vector,
