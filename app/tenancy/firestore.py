@@ -3,4 +3,5 @@ from app.tenancy.context import get_context
 
 def collection(name: str):
     ctx = get_context()
-    return db.collection(name).where("tenantId", "==", ctx.tenant_id)
+    tenant_id = getattr(ctx, "tenant_id", None) if ctx else "default"
+    return db.collection(name).where("tenantId", "==", tenant_id)
