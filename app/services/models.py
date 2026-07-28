@@ -9,7 +9,7 @@ class LLMModel(str, Enum):
 
     GEMINI_PRO = "gemini-2.5-pro"
 
-    GEMINI_FLASH = "gemini-1.5-flash"
+    GEMINI_FLASH = "gemini-3.5-flash-lite"
 
 
 class GenerationRequest(BaseModel):

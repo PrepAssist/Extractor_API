@@ -8,7 +8,7 @@ client = genai.Client(api_key=api_key)
 
 try:
     response = client.models.generate_content(
-        model='gemini-1.5-flash',
+        model='gemini-3.5-flash-lite',
         contents="Generate 1 multiple choice question about science in JSON format as an array of objects.",
         config=types.GenerateContentConfig(
             response_mime_type="application/json",

@@ -71,7 +71,7 @@ Generate a JSON object exactly containing these 5 string keys:
 Output ONLY raw parseable JSON without any markdown formatting or codeblocks.
 """
 
-        print(f"[X-Ray Workflow] Phase 5: Sending context to LLM Engine (gemini-1.5-flash)...")
+        print(f"[X-Ray Workflow] Phase 5: Sending context to LLM Engine (gemini-3.5-flash-lite)...")
         req = GenerationRequest(
             prompt=extraction_prompt,
             model=LLMModel.GEMINI_FLASH,

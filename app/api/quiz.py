@@ -16,8 +16,7 @@ from app.api.extract_advanced import update_job_progress
 
 router = APIRouter(tags=["quiz"])
 
-QUIZ_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "cache_storage")
-os.makedirs(QUIZ_CACHE_DIR, exist_ok=True)
+
 
 @router.post("/process-pdf", dependencies=[Depends(require_permission(Scope.QUIZ_USE))])
 async def process_pdf(
@@ -51,18 +50,7 @@ async def process_pdf(
         update_job_progress(job_id, 0, "Empty PDF provided")
         raise HTTPException(status_code=400, detail="Empty PDF provided")
 
-    # Check Server-Side SHA-256 Binary Hash Cache
-    file_hash = hashlib.sha256(pdf_bytes).hexdigest()
-    cache_path = os.path.join(QUIZ_CACHE_DIR, f"quiz_{file_hash}_{language}.json")
-    if os.path.exists(cache_path):
-        try:
-            with open(cache_path, "r", encoding="utf-8") as f:
-                cached_questions = json.load(f)
-            print(f"[EXTRACTOR CACHE HIT] SHA-256 hash {file_hash[:10]} found! Returning {len(cached_questions)} questions instantly.")
-            update_job_progress(job_id, 100, f"Done! {len(cached_questions)} questions loaded from server cache.")
-            return {"results": cached_questions, "cached": True}
-        except Exception as cache_err:
-            print(f"[EXTRACTOR CACHE READ ERROR] {cache_err}")
+
 
     # Extract text natively
     print("Opening PDF with fitz (PyMuPDF)...")
@@ -166,7 +154,7 @@ TEXT CONTENT CHUNK:
         async def process_chunk(idx, chunk):
             try:
                 response = await client.aio.models.generate_content(
-                    model='gemini-1.5-flash',
+                    model='gemini-3.5-flash-lite',
                     contents=f"""
 CRITICAL: YOU MUST GENERATE EXACTLY 15 QUESTIONS — no fewer, no more.
 CRITICAL: YOU MUST INCLUDE A DETAILED "explanation" FIELD FOR EVERY SINGLE QUESTION.
@@ -316,14 +304,7 @@ TEXT CONTENT CHUNK:
 
         print(f"Final: {len(all_questions)} questions (target {MIN_QUESTIONS}-{MAX_QUESTIONS}).")
         
-        # Save to Server-Side SHA-256 Cache
-        if all_questions and len(all_questions) > 0:
-            try:
-                with open(cache_path, "w", encoding="utf-8") as cache_file:
-                    json.dump(all_questions, cache_file, ensure_ascii=False)
-                print(f"[EXTRACTOR CACHE SAVE] Cached {len(all_questions)} questions under SHA-256 hash {file_hash[:10]}")
-            except Exception as cache_write_err:
-                print(f"[EXTRACTOR CACHE SAVE ERROR] {cache_write_err}")
+
 
         update_job_progress(job_id, 100, f"Done! {len(all_questions)} questions ready.")
         return {"results": all_questions}
@@ -415,7 +396,7 @@ async def generate_ai(req: GenerateAiRequest):
         
         try:
             response = await client.aio.models.generate_content(
-                model='gemini-1.5-flash',
+                model='gemini-3.5-flash-lite',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     temperature=0.9,
@@ -458,3 +439,55 @@ async def generate_ai(req: GenerateAiRequest):
         
     update_job_progress(req.job_id, 100, f"Successfully generated {len(all_questions)} questions!")
     return {"results": all_questions[:req.numQuestions]}
+
+class ClassifySubjectsRequest(BaseModel):
+    payload: List[Dict[str, Any]]
+
+@router.post("/classify-subjects")
+async def classify_subjects(req: ClassifySubjectsRequest):
+    if not req.payload or not isinstance(req.payload, list):
+        raise HTTPException(status_code=400, detail="Missing payload")
+        
+    prompt = f"""Classify each of the following multiple-choice questions into exactly ONE of these 7 core UPSC subjects based on its context: "Geography", "History", "Environment", "Economy", "Polity", "Art & Culture", "Agriculture".
+
+    INPUT FORMAT:
+    {json.dumps(req.payload)}
+    
+    OUTPUT JSON SCHEMA:
+    [
+      {{ "index": 0, "subject": "Geography" }},
+      {{ "index": 1, "subject": "Polity" }}
+    ]"""
+
+    try:
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+        if not openrouter_key:
+            raise Exception("Missing OPENROUTER_API_KEY")
+            
+        async with httpx.AsyncClient() as client:
+            res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={
+                "Authorization": f"Bearer {openrouter_key}",
+                "Content-Type": "application/json"
+            }, json={
+                "model": "openai/gpt-4o-mini",
+                "messages": [{"role": "user", "content": prompt}]
+            })
+            
+            if res.status_code != 200:
+                raise Exception(f"Classification failed at OpenRouter: {res.text}")
+                
+            ai_data = res.json()
+            raw = ai_data.get("choices", [{}])[0].get("message", {}).get("content", "[]")
+            
+            import re
+            match = re.search(r'\[[\s\S]*\]', raw)
+            if match:
+                raw = match.group(0)
+            else:
+                raw = re.sub(r'```json', '', raw)
+                raw = re.sub(r'```', '', raw).strip()
+                
+            return json.loads(raw)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+

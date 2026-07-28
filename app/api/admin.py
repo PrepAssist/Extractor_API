@@ -484,3 +484,369 @@ async def rag_sync_endpoint(req: RagSyncRequest):
         except:
             pass
         raise HTTPException(status_code=500, detail=str(e))
+
+class PIBFetchRequest(BaseModel):
+    date: str
+
+@router.post("/pib/fetch-list", dependencies=[Depends(require_permission(Scope.ADMIN))])
+async def pib_fetch_list(req: PIBFetchRequest):
+    if not req.date:
+        raise HTTPException(status_code=400, detail="Missing target date string (YYYY-MM-DD)")
+        
+    parts = req.date.split('-')
+    if len(parts) != 3:
+        raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
+        
+    year, month_str, day_str = parts
+    day = str(int(day_str))
+    month = str(int(month_str))
+    cb = int(datetime.utcnow().timestamp() * 1000)
+    
+    target_url = f"https://www.pib.gov.in/Allrel.aspx?reg=3&lang=1&_cb={cb}"
+    print(f"[pib-scraper] GET initial page to retrieve ASP.NET state parameters: {target_url}")
+    
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        get_res = await client.get(target_url, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        })
+        
+        if get_res.status_code != 200:
+            raise HTTPException(status_code=500, detail=f"PIB page GET initial fetch failed: {get_res.status_code}")
+            
+        html = get_res.text
+        cookies = get_res.headers.get('set-cookie')
+        
+        # Regex helper to extract hidden input values dynamically
+        fields = {}
+        for m in re.finditer(r'<input\s+[^>]*type=["\']hidden["\'][^>]*name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\']', html, re.IGNORECASE):
+            fields[m.group(1)] = m.group(2)
+        for m in re.finditer(r'<input\s+[^>]*name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\'][^>]*type=["\']hidden["\']', html, re.IGNORECASE):
+            fields[m.group(1)] = m.group(2)
+        for m in re.finditer(r'<input\s+[^>]*value=["\']([^"\']*)["\'][^>]*name=["\']([^"\']+)["\'][^>]*type=["\']hidden["\']', html, re.IGNORECASE):
+            fields[m.group(2)] = m.group(1)
+            
+        if '__VIEWSTATE' not in fields or '__EVENTVALIDATION' not in fields:
+            raise HTTPException(status_code=500, detail="Could not extract __VIEWSTATE or __EVENTVALIDATION from initial response HTML.")
+            
+        payload = dict(fields)
+        payload['ctl00$ContentPlaceHolder1$ddlMinistry'] = '0'
+        payload['ctl00$ContentPlaceHolder1$ddlday'] = day
+        payload['ctl00$ContentPlaceHolder1$ddlMonth'] = month
+        payload['ctl00$ContentPlaceHolder1$ddlYear'] = year
+        payload['ctl00$ContentPlaceHolder1$hydregionid'] = '3'
+        payload['ctl00$ContentPlaceHolder1$hydLangid'] = '1'
+        payload['__EVENTTARGET'] = 'ctl00$ContentPlaceHolder1$ddlday'
+        payload['__EVENTARGUMENT'] = ''
+        
+        req_headers = {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Referer': target_url
+        }
+        if cookies:
+            req_headers['Cookie'] = cookies.split(';')[0]
+            
+        post_res = await client.post(target_url, headers=req_headers, data=payload)
+        
+        if post_res.status_code != 200:
+            raise HTTPException(status_code=500, detail=f"PIB page POST date filter request failed: {post_res.status_code}")
+            
+        post_html = post_res.text
+        if "Page you have requested is not available" in post_html:
+            raise HTTPException(status_code=500, detail="PIB server rejected ASP.NET POST inputs (Page not available error).")
+            
+        releases = []
+        for min_match in re.finditer(r"<h3 class=['\"]font104['\"]>([\s\S]*?)</h3>([\s\S]*?)</ul>", post_html, re.IGNORECASE):
+            ministry_name = re.sub(r'<[^>]*>', '', min_match.group(1))
+            ministry_name = re.sub(r'\s+', ' ', ministry_name).strip()
+            block_content = min_match.group(2)
+            
+            for link_match in re.finditer(r"<a\s+[^>]*href=['\"]/PressReleasePage\.aspx\?PRID=(\d+)['\"][^>]*>([\s\S]*?)</a>", block_content, re.IGNORECASE):
+                prid = link_match.group(1)
+                title = re.sub(r'<[^>]*>', '', link_match.group(2))
+                title = re.sub(r'\s+', ' ', title).strip()
+                releases.append({
+                    "prid": prid,
+                    "title": title,
+                    "ministry": ministry_name,
+                    "selected": False
+                })
+                
+        print(f"[pib-scraper] Successfully fetched {len(releases)} releases for {req.date}")
+        
+        google_api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+        if len(releases) > 0 and google_api_key:
+            try:
+                from google import genai
+                from google.genai import types
+                
+                print(f"[pib-scraper] Running server-side AI selection for UPSC relevance...")
+                titles_payload = "\n".join([f"{i}: [{r['ministry']}] {r['title']}" for i, r in enumerate(releases)])
+                prompt = f"""You are a top-tier UPSC Civil Services Exam preparation mentor.
+Analyze the following list of PIB press release titles and identify which ones are highly important for UPSC candidates (GS Paper 1, 2, 3, or 4 syllabus). 
+Exclude routine greetings, sports awards, congratulations, local events, condolences, routine postings, or appointments. 
+Focus on policies, schemes, reports, bilateral MoUs, national achievements, infrastructure projects, technology launches, or economic updates.
+
+Return ONLY a RAW JSON array of integers representing the indices of the selected high-yield titles. E.g.: [0, 2, 5]
+
+TITLES LIST:
+{titles_payload}"""
+                client_genai = genai.Client(api_key=google_api_key)
+                response = client_genai.models.generate_content(
+                    model='gemini-3.5-flash-lite',
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json")
+                )
+                
+                clean_text = re.sub(r'```json', '', response.text)
+                clean_text = re.sub(r'```', '', clean_text).strip()
+                
+                selected_indices = json.loads(clean_text)
+                if isinstance(selected_indices, list):
+                    for idx in selected_indices:
+                        if 0 <= idx < len(releases):
+                            releases[idx]["selected"] = True
+                    print(f"[pib-scraper] AI auto-selected {len(selected_indices)} releases.")
+                    
+            except Exception as e:
+                print(f"[pib-scraper] Failed to auto-suggest UPSC releases via Gemini: {e}")
+                
+        return {"releases": releases}
+
+
+class PIBProcessRequest(BaseModel):
+    date: str
+    releases: List[Dict[str, Any]]
+
+async def fetch_release_text(prid: str) -> str:
+    url = f"https://www.pib.gov.in/PressReleasePage.aspx?PRID={prid}"
+    async with httpx.AsyncClient() as client:
+        res = await client.get(url, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }, timeout=30.0)
+        
+        if res.status_code != 200:
+            raise Exception(f"Failed to fetch detail page for PRID {prid}: {res.status_code}")
+            
+        html = res.text
+        pdf_div_start = html.find('id="PdfDiv"')
+        if pdf_div_start == -1:
+            raise Exception(f"Detail page for PRID {prid} is missing id=\"PdfDiv\" content container.")
+            
+        div_start = html.rfind('<div', 0, pdf_div_start)
+        open_divs = 0
+        pos = div_start
+        pdf_div_content = ""
+        
+        while pos < len(html):
+            next_open = html.find('<div', pos)
+            next_close = html.find('</div>', pos)
+            
+            if next_close == -1: break
+            if next_open != -1 and next_open < next_close:
+                open_divs += 1
+                pos = next_open + 4
+            else:
+                open_divs -= 1
+                pos = next_close + 6
+                if open_divs == 0:
+                    pdf_div_content = html[div_start:pos]
+                    break
+                    
+        clean_html = re.sub(r'<style[^>]*>[\s\S]*?</style>', '', pdf_div_content, flags=re.IGNORECASE)
+        clean_html = re.sub(r'<script[^>]*>[\s\S]*?</script>', '', clean_html, flags=re.IGNORECASE)
+        clean_html = re.sub(r'</tr>', '\n', clean_html, flags=re.IGNORECASE)
+        clean_html = re.sub(r'</p>', '\n\n', clean_html, flags=re.IGNORECASE)
+        clean_html = re.sub(r'<br\s*/?>', '\n', clean_html, flags=re.IGNORECASE)
+        clean_html = re.sub(r'</div>', '\n', clean_html, flags=re.IGNORECASE)
+        clean_html = re.sub(r'<[^>]+>', ' ', clean_html)
+        clean_html = clean_html.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&quot;', '"').replace('&#39;', "'")
+        clean_html = clean_html.replace('&lt;', '<').replace('&gt;', '>')
+        clean_html = clean_html.replace('\r\n', '\n')
+        clean_html = re.sub(r'\n\s*\n', '\n\n', clean_html)
+        return clean_html.strip()
+
+@router.post("/pib/process", dependencies=[Depends(require_permission(Scope.ADMIN))])
+async def pib_process(req: PIBProcessRequest):
+    if not req.date or not req.releases or not isinstance(req.releases, list) or len(req.releases) == 0:
+        raise HTTPException(status_code=400, detail="Missing date or releases array")
+        
+    google_api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+    open_router_key = os.environ.get("OPENROUTER_API_KEY")
+    
+    if not google_api_key and not open_router_key:
+        raise HTTPException(status_code=500, detail="Missing AI API credentials in backend.")
+        
+    processed = []
+    errors = []
+    
+    from google import genai
+    from google.genai import types
+    
+    for release in req.releases:
+        prid = release.get("prid")
+        original_title = release.get("title")
+        ministry = release.get("ministry")
+        
+        print(f"[pib-scraper] Processing PRID: {prid} - {original_title}")
+        try:
+            raw_content = await fetch_release_text(prid)
+            
+            prompt = f"""You are a top-tier UPSC Civil Services Examiner. 
+Analyze the following official Press Information Bureau (PIB) press release from "{ministry}". 
+Provide a high-yield, comprehensive UPSC-focused summary suitable for Civil Services candidates.
+
+You MUST format your entire response as a RAW JSON object containing:
+- title (String): A descriptive UPSC syllabus-aligned topic name.
+- tags (Array of Strings): 2-4 syllabus tags (e.g. ["GS3", "Economy", "Infrastructure"]).
+- content (String): A detailed UPSC Mains analysis in markdown format. 
+
+CRITICAL: In the 'content' string, use markdown headers (### Context, ### Key Highlights, ### Implications, ### Mains Takeaways) and bullet points to structure the analysis. Filter out Hindi translations, links, and minor administrative references.
+
+PIB RELEASE CONTENT:
+{raw_content}"""
+
+            ai_result_text = ""
+            if google_api_key:
+                try:
+                    client_genai = genai.Client(api_key=google_api_key)
+                    response = client_genai.models.generate_content(
+                        model='gemini-3.5-flash-lite',
+                        contents=prompt,
+                        config=types.GenerateContentConfig(response_mime_type="application/json")
+                    )
+                    ai_result_text = response.text.strip()
+                except Exception as gemini_err:
+                    print(f"[pib-scraper] Gemini processing failed: {gemini_err}. Initiating OpenRouter fallback...")
+                    
+            if not ai_result_text and open_router_key:
+                async with httpx.AsyncClient() as client:
+                    or_res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={
+                        "Authorization": f"Bearer {open_router_key}",
+                        "Content-Type": "application/json"
+                    }, json={
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [
+                            {"role": "system", "content": "You are a top-tier UPSC Civil Services Examiner."},
+                            {"role": "user", "content": prompt}
+                        ]
+                    })
+                    if or_res.status_code == 200:
+                        or_data = or_res.json()
+                        ai_result_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    else:
+                        raise Exception(f"OpenRouter request failed: {or_res.text}")
+                        
+            if not ai_result_text:
+                raise Exception("Both primary Gemini and OpenRouter fallback failed to synthesize content.")
+                
+            clean_text = re.sub(r'^```json\s*', '', ai_result_text)
+            clean_text = re.sub(r'\s*```$', '', clean_text).strip()
+            parsed_result = json.loads(clean_text)
+            
+            u_title = parsed_result.get("title", original_title)
+            u_tags = [str(t).lower().strip() for t in parsed_result.get("tags", []) if str(t).strip()]
+            u_content = parsed_result.get("content", "")
+            
+            if not u_content:
+                raise Exception("AI successfully parsed text but output empty summary content.")
+                
+            from google.cloud import firestore
+            print(f"[pib-scraper] Saving {prid} to Firestore collection 'current_affairs'...")
+            doc_ref = db.collection("current_affairs").document()
+            doc_ref.set({
+                "title": u_title,
+                "source": "PIB Release",
+                "content": u_content,
+                "tags": u_tags,
+                "publishDate": req.date,
+                "createdAt": firestore.SERVER_TIMESTAMP
+            })
+            
+            print(f"[pib-scraper] Vectorizing {doc_ref.id} and syncing to Pinecone...")
+            text_to_embed = f"{u_title}\n{u_content[:5000]}"
+            try:
+                vector = await generate_upsc_identity(text_to_embed)
+                pinecone_api_key = os.environ.get("PINECONE_API_KEY")
+                if pinecone_api_key:
+                    from pinecone import Pinecone
+                    pc = Pinecone(api_key=pinecone_api_key)
+                    index = pc.Index('current-affairs')
+                    index.upsert(records=[{
+                        "id": doc_ref.id,
+                        "values": vector,
+                        "metadata": {
+                            "title": u_title,
+                            "source": "PIB Release",
+                            "content": u_content[:5000],
+                            "publish_date": req.date
+                        }
+                    }])
+            except Exception as v_error:
+                print(f"[pib-scraper] Failed to vectorize article {doc_ref.id}: {v_error}")
+                
+            processed.append({"prid": prid, "title": u_title})
+            
+        except Exception as e:
+            print(f"[pib-scraper] Error processing PRID {prid}: {e}")
+            errors.append({"prid": prid, "title": original_title, "error": str(e)})
+            
+    return {"success": True, "processed": processed, "errors": errors}
+
+
+@router.post("/xray-pdf-parse", dependencies=[Depends(require_permission(Scope.ADMIN))])
+async def xray_pdf_parse(file: UploadFile = File(...)):
+    if not file:
+        raise HTTPException(status_code=400, detail="Missing Target PDF Documentation Matrix.")
+        
+    buffer = await file.read()
+    
+    try:
+        from app.api.extract_advanced import extract_raw_text, get_pdf_cache, set_pdf_cache
+    except ImportError:
+        raise HTTPException(status_code=500, detail="Extraction utilities unavailable.")
+        
+    cached_text = await get_pdf_cache(buffer, 'raw_text')
+    if cached_text and len(cached_text.strip()) > 50:
+        return {"success": True, "text": cached_text}
+        
+    extracted_text = ""
+    try:
+        extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
+    except Exception as err:
+        print(f"Native fitz extraction failed, falling back to Deep Vision OCR: {err}")
+        
+    if extracted_text and len(extracted_text.strip()) > 50:
+        await set_pdf_cache(buffer, 'raw_text', extracted_text)
+        return {"success": True, "text": extracted_text}
+        
+    print("PDF appears to be rasterized or scanned. Routing to Gemini OCR...")
+    api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=500, detail="Fatal Error: Missing Native API Credentials.")
+        
+    try:
+        from google import genai
+        from google.genai import types as genai_types
+        client = genai.Client(api_key=api_key)
+        
+        prompt = "Extract absolutely all text mechanically from this academic PDF document exactly matching its linear layout natively. Do not summarize, skip, or format using markdown. Process and extract raw content seamlessly across every page."
+        
+        response = await client.aio.models.generate_content(
+            model='gemini-3.5-flash-lite',
+            contents=[
+                prompt,
+                genai_types.Part.from_bytes(data=buffer, mime_type="application/pdf")
+            ]
+        )
+        response_text = response.text.strip() if response.text else ""
+        
+        if not response_text or len(response_text) < 50:
+            raise Exception("Extraction architecture yielded insufficient matrices. Document may be natively locked or purely blank.")
+            
+        await set_pdf_cache(buffer, 'raw_text', response_text)
+        return {"success": True, "text": response_text}
+    except Exception as e:
+        print("PDF Flash Extractor Node Panic:", e)
+        raise HTTPException(status_code=500, detail=str(e) or "Hardware or Network execution layer dropped.")
+
