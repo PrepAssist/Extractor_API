@@ -368,11 +368,31 @@ RAW EXTRACT PART {index + 1}:
             timeout=60.0
         )
         return response.text.strip() if response.text else ""
-    except asyncio.TimeoutError:
-        print(f"Single PDF Chunk {index + 1} TIMED OUT after 60s")
-        return ""
     except Exception as e:
-        print(f"Single PDF Chunk {index + 1} processing failed: {type(e).__name__}: {e}")
+        print(f"Single PDF Chunk {index + 1} primary processing failed ({type(e).__name__}: {e}). Initiating OpenRouter Fallback...")
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+        if openrouter_key:
+            try:
+                async with httpx.AsyncClient() as http_client:
+                    resp = await http_client.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {openrouter_key}"},
+                        json={
+                            "model": "openai/gpt-4o-mini",
+                            "messages": [
+                                {"role": "user", "content": prompt}
+                            ]
+                        },
+                        timeout=60.0
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        if content and len(content.strip()) > 10:
+                            print(f"OpenRouter Fallback Succeeded for Single PDF Chunk {index + 1}")
+                            return content.strip()
+            except Exception as or_err:
+                print(f"OpenRouter Fallback Failed for Single PDF Chunk {index + 1}: {or_err}")
         return ""
 
 
@@ -493,17 +513,21 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
 
     valid_results = [r for r in results if r]
     if not valid_results:
-        update_job_progress(job_id, 0, "AI generation failed for all sections.", state="Failed")
-        complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
-        asyncio.create_task(cleanup_job(job_id))
-        if bucket:
-            try:
-                await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
-            except Exception as del_err:
-                print(f"[Storage Cleanup Error] {del_err}")
-        raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
-
-    response_text = "\n\n---\n\n".join(valid_results)
+        if extracted_text and len(extracted_text.strip()) > 50:
+            print("[Single PDF Fallback] Primary & OpenRouter AI failed; using cleaned raw extracted text.")
+            response_text = f"# {pdf.filename}\n\n" + extracted_text
+        else:
+            update_job_progress(job_id, 0, "AI generation failed for all sections.", state="Failed")
+            complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
+            asyncio.create_task(cleanup_job(job_id))
+            if bucket:
+                try:
+                    await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
+                except Exception as del_err:
+                    print(f"[Storage Cleanup Error] {del_err}")
+            raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
+    else:
+        response_text = "\n\n---\n\n".join(valid_results)
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=pdf.filename)
@@ -627,17 +651,21 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
 
     valid_results = [r for r in results if r]
     if not valid_results:
-        update_job_progress(job_id, 0, "AI generation failed for all sections.", state="Failed")
-        complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
-        asyncio.create_task(cleanup_job(job_id))
-        if bucket:
-            try:
-                await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
-            except Exception as del_err:
-                print(f"[Storage Cleanup Error] {del_err}")
-        raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
-
-    response_text = "\n\n---\n\n".join(valid_results)
+        if extracted_text and len(extracted_text.strip()) > 50:
+            print("[DOCX Fallback] Primary & OpenRouter AI failed; using cleaned raw extracted text.")
+            response_text = f"# {document.filename}\n\n" + extracted_text
+        else:
+            update_job_progress(job_id, 0, "AI generation failed for all sections.", state="Failed")
+            complete_note_extraction(note_id, "Extraction Failed: AI could not generate notes.")
+            asyncio.create_task(cleanup_job(job_id))
+            if bucket:
+                try:
+                    await asyncio.to_thread(lambda: bucket.blob(storage_path).delete())
+                except Exception as del_err:
+                    print(f"[Storage Cleanup Error] {del_err}")
+            raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
+    else:
+        response_text = "\n\n---\n\n".join(valid_results)
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=document.filename)
