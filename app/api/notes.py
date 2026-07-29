@@ -98,6 +98,12 @@ class CloudNoteBase(BaseModel):
     lastRAGSyncDate: Optional[int] = None
     isStaged: Optional[bool] = False
     mergedSources: Optional[List[MergedSource]] = []
+    isExtracting: Optional[bool] = False
+    jobId: Optional[str] = None
+    size: Optional[int] = None
+
+    class Config:
+        extra = "ignore"
 
 class CheckUpdatesRequest(BaseModel):
     tags: List[str]
