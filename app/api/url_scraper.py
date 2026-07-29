@@ -59,7 +59,7 @@ SOURCE TEXT:
         
         async with httpx.AsyncClient() as http_client:
             resp = await http_client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
-                "model": "google/gemini-2.0-flash-lite-001",
+                "model": "openai/gpt-4o-mini",
                 "messages": [{"role": "user", "content": prompt}]
             }, timeout=120.0)
             
@@ -127,7 +127,7 @@ SOURCE TEXT:
 
     async with httpx.AsyncClient() as http_client:
         resp = await http_client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
-            "model": "google/gemini-2.0-flash-lite-001",
+            "model": "openai/gpt-4o-mini",
             "messages": [{"role": "user", "content": prompt}]
         }, timeout=120.0)
         
