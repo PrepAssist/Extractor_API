@@ -157,6 +157,7 @@ RAW TEXT PART {index + 1}:
 
 OUTPUT (raw JSON only):"""
 
+    result_text = ""
     try:
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
@@ -169,46 +170,68 @@ OUTPUT (raw JSON only):"""
             ),
             timeout=60.0
         )
-        
         result_text = response.text.strip() if response.text else ""
-        
-        # Strip any markdown code fences Gemini adds despite instructions
+    except Exception as gError:
+        print(f"Gemini Chunk {index + 1} Failed: {gError}. Initiating OpenRouter Fallback...")
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+        if openrouter_key:
+            try:
+                async with httpx.AsyncClient() as http_or:
+                    or_resp = await http_or.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {openrouter_key}"},
+                        json={
+                            "model": "google/gemini-2.0-flash-lite-001",
+                            "messages": [
+                                {"role": "user", "content": prompt}
+                            ]
+                        },
+                        timeout=60.0
+                    )
+                    if or_resp.status_code == 200:
+                        or_data = or_resp.json()
+                        result_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+            except Exception as or_err:
+                print(f"OpenRouter Fallback Failed for Chunk {index + 1}: {or_err}")
+
+    if not result_text:
+        return {}
+
+    try:
         import re
         result_text = re.sub(r'^```(?:json)?\s*', '', result_text)
         result_text = re.sub(r'\s*```$', '', result_text).strip()
 
-        # Use json_repair to handle invalid JSON (unescaped chars, trailing commas, etc.)
         if _HAS_JSON_REPAIR:
             parsed = _json_repair.loads(result_text)
         else:
             parsed = json.loads(result_text)
 
         if isinstance(parsed, dict):
-            # Parse allowed subjects list cleanly
             if allowed_subjects_str:
                 valid_subjects = [s.strip().strip('"').strip("'") for s in allowed_subjects_str.split(",") if s.strip()]
             else:
                 valid_subjects = ["Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology", "Current Affairs"]
             
             sanitized = {}
+            default_fallback_subject = valid_subjects[0] if valid_subjects else "Current Affairs"
             for raw_k, val in parsed.items():
+                if not val or not str(val).strip():
+                    continue
                 matched_subject = map_key_to_allowed_subject(raw_k, valid_subjects)
-                if matched_subject:
-                    if matched_subject not in sanitized:
-                        sanitized[matched_subject] = val
-                    else:
-                        sanitized[matched_subject] += "\n\n" + str(val)
+                if not matched_subject:
+                    matched_subject = default_fallback_subject
+                
+                if matched_subject not in sanitized:
+                    sanitized[matched_subject] = str(val)
                 else:
-                    print(f"[SUBJECT SANITIZER] Dropped unmapped topic key '{raw_k}' to enforce strict Core Subject constraint.")
+                    sanitized[matched_subject] += "\n\n" + str(val)
             return sanitized
 
         print(f"Chunk {index + 1} returned non-dict: {type(parsed)}")
         return {}
-    except asyncio.TimeoutError:
-        print(f"Chunk {index + 1} TIMED OUT after 60s")
-        return {}
     except Exception as e:
-        print(f"Chunk {index + 1} processing failed: {type(e).__name__}: {e}")
+        print(f"Chunk {index + 1} JSON parsing failed: {type(e).__name__}: {e}")
         return {}
 
 
@@ -301,8 +324,12 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
                     merged_chunks[subject] += "\n\n" + content
 
     if not merged_chunks:
-        update_job_progress(job_id, 0, "AI could not extract subject categories from this document.", state="Failed")
-        raise HTTPException(status_code=500, detail="AI failed to extract any relevant subject categories from the document.")
+        if extracted_text and len(extracted_text.strip()) > 50:
+            print("PDF Split produced empty subject dict; placing document text into General Studies fallback.")
+            merged_chunks = {"General Studies": extracted_text[:100_000]}
+        else:
+            update_job_progress(job_id, 0, "AI could not extract subject categories from this document.", state="Failed")
+            raise HTTPException(status_code=500, detail="AI failed to extract any relevant subject categories from the document.")
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
     await set_pdf_cache(buffer, 'ai_split', merged_chunks)
