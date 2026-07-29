@@ -720,16 +720,16 @@ async def extract_ocr(req: OCRRequest):
 
 
 RAW_UPSC_SCHEMA_DICT = {
-    'type': 'OBJECT',
+    'type': 'object',
     'properties': {
         'results': {
-            'type': 'ARRAY',
+            'type': 'array',
             'items': {
-                'type': 'OBJECT',
+                'type': 'object',
                 'properties': {
-                    'title': {'type': 'STRING', 'description': 'The exact UPSC Syllabus topic name.'},
-                    'tags': {'type': 'ARRAY', 'items': {'type': 'STRING'}, 'description': 'Syllabus tags'},
-                    'content': {'type': 'STRING', 'description': 'A concise UPSC Mains analytical summary.'}
+                    'title': {'type': 'string', 'description': 'The exact UPSC Syllabus topic name.'},
+                    'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Syllabus tags'},
+                    'content': {'type': 'string', 'description': 'A concise UPSC Mains analytical summary.'}
                 },
                 'required': ['title', 'tags', 'content']
             }
@@ -827,7 +827,7 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
                     contents=stage1_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema={'type': 'ARRAY', 'items': {'type': 'INTEGER'}}
+                        response_schema={'type': 'array', 'items': {'type': 'integer'}}
                     )
                 ),
                 timeout=30.0
