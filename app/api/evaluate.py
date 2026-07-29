@@ -103,7 +103,7 @@ Please provide a comprehensive evaluation in the following JSON format (respond 
     try:
         async with httpx.AsyncClient() as http_client:
             resp = await http_client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={
-                "model": "google/gemini-3.5-flash-lite",
+                "model": "google/gemini-2.0-flash-lite-001",
                 "messages": [{"role": "user", "content": contents}]
             }, timeout=120.0)
             
