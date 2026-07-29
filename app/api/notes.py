@@ -26,8 +26,15 @@ def enforce_and_reserve_storage(transaction, user_ref, file_size: int):
         return True
         
     used = data.get("storageUsedBytes", 0)
-    limit = data.get("storageLimitBytes", 1024 * 1024 * 1024)
+    limit = data.get("storageLimitBytes", 5 * 1024 * 1024 * 1024)
     
+    # Text and Markdown study notes under 2MB are always allowed to save
+    if file_size <= 2 * 1024 * 1024:
+        transaction.update(user_ref, {
+            "storageUsedBytes": used + file_size
+        })
+        return True
+
     if (used + file_size) > limit:
         raise Exception("Storage Limit Exceeded")
         
