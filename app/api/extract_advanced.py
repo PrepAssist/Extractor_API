@@ -691,32 +691,83 @@ async def extract_ocr(req: OCRRequest):
         raise HTTPException(status_code=400, detail="Invalid base64 string")
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=500, detail="GEMINI API Key missing")
 
     prompt = "Extract and meticulously format the handwritten notes inside this document explicitly into clean markdown. Maintain its academic tone entirely. Ignore crossed-out text. Utilize structural headers and bullet points where logically derived from the handwriting structure."
 
-    try:
-        client = genai.Client(api_key=api_key)
-        response = await client.aio.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=[
-                prompt,
-                genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
-            ]
-        )
-        
-        extracted_text = response.text.strip() if response.text else ""
-        if not extracted_text:
-            raise Exception("Vision Core failed to render text from the visual payload array.")
-            
-        update_job_progress(req.jobId, 100, "OCR Extraction complete!", state="Completed", extracted_text=extracted_text)
-        complete_note_extraction(req.noteId, extracted_text)
-        return {"text": extracted_text}
-    except Exception as e:
-        update_job_progress(req.jobId, 0, f"Failed: {str(e)}", state="Failed")
-        complete_note_extraction(req.noteId, f"OCR Failed: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
+    extracted_text = ""
+
+    # Primary: Google Gemini Vision
+    if api_key:
+        try:
+            client = genai.Client(api_key=api_key)
+            response = await client.aio.models.generate_content(
+                model="gemini-2.0-flash",
+                contents=[
+                    prompt,
+                    genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
+                ]
+            )
+            extracted_text = response.text.strip() if response.text else ""
+        except Exception as e:
+            print(f"[OCR Gemini Primary Error] {e}. Initiating OpenRouter Vision Fallback...")
+
+    # Fallback: OpenRouter Vision (openai/gpt-4o-mini)
+    if not extracted_text:
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+        if openrouter_key:
+            try:
+                async with httpx.AsyncClient() as http_client:
+                    resp = await http_client.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {openrouter_key}"},
+                        json={
+                            "model": "openai/gpt-4o-mini",
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {"type": "text", "text": prompt},
+                                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_data}"}}
+                                    ]
+                                }
+                            ]
+                        },
+                        timeout=60.0
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        if content and len(content.strip()) > 10:
+                            extracted_text = content.strip()
+                            print("[OCR OpenRouter Vision Fallback SUCCESS]")
+            except Exception as or_err:
+                print(f"[OCR OpenRouter Vision Fallback Error] {or_err}")
+
+    # Pillar 5 Fallback: RapidOCR local engine if cloud AI vision is unavailable or rate-limited
+    if not extracted_text:
+        try:
+            print("[OCR Fallback] Engaging Zero-Cost Local RapidOCR Engine for image bytes...")
+            from rapidocr_onnxruntime import RapidOCR
+            global _ocr_engine_instance
+            if _ocr_engine_instance is None:
+                _ocr_engine_instance = RapidOCR()
+            result, _ = _ocr_engine_instance(image_bytes)
+            if result:
+                lines = [line[1] for line in result if line and len(line) > 1]
+                extracted_text = "\n".join(lines).strip()
+                if extracted_text:
+                    print(f"[OCR RapidOCR Fallback SUCCESS] Extracted {len(lines)} lines of text.")
+        except Exception as local_ocr_err:
+            print(f"[OCR RapidOCR Fallback Error] {local_ocr_err}")
+
+    if not extracted_text:
+        update_job_progress(req.jobId, 0, "Failed: Could not read image text.", state="Failed")
+        complete_note_extraction(req.noteId, "OCR Failed: AI could not read image notes.")
+        raise HTTPException(status_code=500, detail="Failed to read handwritten/image notes. Ensure the image is clear and readable.")
+
+    update_job_progress(req.jobId, 100, "OCR Extraction complete!", state="Completed", extracted_text=extracted_text)
+    complete_note_extraction(req.noteId, extracted_text)
+    return {"text": extracted_text}
 
 
 RAW_UPSC_SCHEMA_DICT = {
