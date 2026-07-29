@@ -161,7 +161,7 @@ OUTPUT (raw JSON only):"""
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-3.5-flash-lite',
+                model='gemini-2.0-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -331,7 +331,7 @@ RAW EXTRACT PART {index + 1}:
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-3.5-flash-lite',
+                model='gemini-2.0-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -643,7 +643,7 @@ async def extract_ocr(req: OCRRequest):
     try:
         client = genai.Client(api_key=api_key)
         response = await client.aio.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model="gemini-2.0-flash",
             contents=[
                 prompt,
                 genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
@@ -767,7 +767,7 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
             
             stage1_resp = await asyncio.wait_for(
                 client.aio.models.generate_content(
-                    model='gemini-3.5-flash-lite',
+                    model='gemini-2.0-flash',
                     contents=stage1_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
@@ -813,7 +813,7 @@ Keep contents concise, analytical, and structured with sub-headings. Focus stric
             
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-3.5-flash-lite',
+                model='gemini-2.0-flash',
                 contents=f"{prompt}\n\nTEXT:\n{synthesis_payload}",
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",

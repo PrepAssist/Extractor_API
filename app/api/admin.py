@@ -593,7 +593,7 @@ TITLES LIST:
 {titles_payload}"""
                 client_genai = genai.Client(api_key=google_api_key)
                 response = client_genai.models.generate_content(
-                    model='gemini-3.5-flash-lite',
+                    model='gemini-2.0-flash',
                     contents=prompt,
                     config=types.GenerateContentConfig(response_mime_type="application/json")
                 )
@@ -711,7 +711,7 @@ PIB RELEASE CONTENT:
                 try:
                     client_genai = genai.Client(api_key=google_api_key)
                     response = client_genai.models.generate_content(
-                        model='gemini-3.5-flash-lite',
+                        model='gemini-2.0-flash',
                         contents=prompt,
                         config=types.GenerateContentConfig(response_mime_type="application/json")
                     )
@@ -833,7 +833,7 @@ async def xray_pdf_parse(file: UploadFile = File(...)):
         prompt = "Extract absolutely all text mechanically from this academic PDF document exactly matching its linear layout natively. Do not summarize, skip, or format using markdown. Process and extract raw content seamlessly across every page."
         
         response = await client.aio.models.generate_content(
-            model='gemini-3.5-flash-lite',
+            model='gemini-2.0-flash',
             contents=[
                 prompt,
                 genai_types.Part.from_bytes(data=buffer, mime_type="application/pdf")
