@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import httpx
 import base64
 import fitz  # PyMuPDF
 import mammoth
@@ -181,7 +182,7 @@ OUTPUT (raw JSON only):"""
                         "https://openrouter.ai/api/v1/chat/completions",
                         headers={"Authorization": f"Bearer {openrouter_key}"},
                         json={
-                            "model": "google/gemini-2.0-flash-lite-001",
+                            "model": "openai/gpt-4o-mini",
                             "messages": [
                                 {"role": "user", "content": prompt}
                             ]
