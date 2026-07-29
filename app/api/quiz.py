@@ -1,4 +1,5 @@
 import os
+import httpx
 import json
 import base64
 import hashlib
@@ -16,7 +17,67 @@ from app.api.extract_advanced import update_job_progress
 
 router = APIRouter(tags=["quiz"])
 
-
+def parse_quiz_json(raw_text: str) -> List[Dict[str, Any]]:
+    if not raw_text or not raw_text.strip():
+        return []
+    try:
+        raw_results = json_repair.loads(raw_text.strip())
+        if isinstance(raw_results, dict) and "results" in raw_results:
+            raw_results = raw_results["results"]
+        if isinstance(raw_results, dict) and "questions" in raw_results:
+            raw_results = raw_results["questions"]
+            
+        chunk_questions = []
+        if isinstance(raw_results, list):
+            for q in raw_results:
+                if not isinstance(q, dict):
+                    continue
+                    
+                formatted_q = {
+                    "subject": q.get("subject", "General"),
+                    "questionText": q.get("questionText") or q.get("question") or q.get("text", "Missing Question"),
+                    "options": [],
+                    "explanation": q.get("explanation") or q.get("reason", "No explanation provided.")
+                }
+                
+                raw_correct = q.get("correctOptionId") or q.get("correct") or q.get("answer", "a")
+                if isinstance(raw_correct, str):
+                    formatted_q["correctOptionId"] = raw_correct.strip().lower()
+                elif isinstance(raw_correct, dict) and "id" in raw_correct:
+                    formatted_q["correctOptionId"] = str(raw_correct["id"]).strip().lower()
+                elif isinstance(raw_correct, dict) and "text" in raw_correct:
+                    formatted_q["correctOptionId"] = str(raw_correct["text"]).strip().lower()
+                else:
+                    formatted_q["correctOptionId"] = str(raw_correct).strip().lower()
+                
+                options_list = q.get("options", [])
+                if options_list and isinstance(options_list[0], dict):
+                    formatted_q["options"] = [{"id": str(o.get("id", "a")).lower(), "text": str(o.get("text", ""))[:150]} for o in options_list]
+                elif options_list and isinstance(options_list[0], str):
+                    formatted_opts = []
+                    letters = ['a', 'b', 'c', 'd', 'e', 'f']
+                    for i, opt_text in enumerate(options_list):
+                        if i < len(letters):
+                            formatted_opts.append({"id": letters[i], "text": str(opt_text)[:150]})
+                    formatted_q["options"] = formatted_opts
+                    
+                    if isinstance(formatted_q["correctOptionId"], str) and len(formatted_q["correctOptionId"]) > 1:
+                        for opt in formatted_opts:
+                            if isinstance(opt["text"], str) and (opt["text"].lower().startswith(formatted_q["correctOptionId"][:2]) or formatted_q["correctOptionId"] in opt["text"].lower()):
+                                formatted_q["correctOptionId"] = opt["id"]
+                                break
+                
+                if isinstance(formatted_q["correctOptionId"], str) and formatted_q["correctOptionId"].endswith(")"):
+                    formatted_q["correctOptionId"] = formatted_q["correctOptionId"][0]
+                    
+                if isinstance(formatted_q["correctOptionId"], str) and len(formatted_q["correctOptionId"]) > 1 and len(formatted_q["options"]) > 0:
+                    formatted_q["correctOptionId"] = formatted_q["options"][0]["id"]
+                    
+                chunk_questions.append(formatted_q)
+        return chunk_questions
+    except Exception as parse_err:
+        print(f"Quiz JSON Parse Error: {parse_err}")
+        return []
 
 @router.post("/process-pdf", dependencies=[Depends(require_permission(Scope.QUIZ_USE))])
 async def process_pdf(
@@ -152,10 +213,7 @@ TEXT CONTENT CHUNK:
         import asyncio
 
         async def process_chunk(idx, chunk):
-            try:
-                response = await client.aio.models.generate_content(
-                    model='gemini-2.0-flash',
-                    contents=f"""
+            chunk_prompt = f"""
 CRITICAL: YOU MUST GENERATE EXACTLY 15 QUESTIONS — no fewer, no more.
 CRITICAL: YOU MUST INCLUDE A DETAILED "explanation" FIELD FOR EVERY SINGLE QUESTION.
 
@@ -177,94 +235,51 @@ You MUST output ONLY a raw JSON array with exactly this structure for each quest
 
 TEXT CONTENT CHUNK:
 {chunk}
-""",
+"""
+            try:
+                response = await client.aio.models.generate_content(
+                    model='gemini-2.0-flash',
+                    contents=chunk_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
                         temperature=0.2,
                         candidate_count=1,
-                        system_instruction="You are a strict UPSC examiner. Extract EXACTLY 15 high-quality multiple choice questions. YOU MUST OUTPUT A VALID JSON ARRAY OF OBJECTS.",
-                        safety_settings=[
-                            genai_types.SafetySetting(
-                                category="HARM_CATEGORY_HATE_SPEECH",
-                                threshold="BLOCK_NONE",
-                            ),
-                            genai_types.SafetySetting(
-                                category="HARM_CATEGORY_HARASSMENT",
-                                threshold="BLOCK_NONE",
-                            ),
-                            genai_types.SafetySetting(
-                                category="HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                                threshold="BLOCK_NONE",
-                            ),
-                            genai_types.SafetySetting(
-                                category="HARM_CATEGORY_DANGEROUS_CONTENT",
-                                threshold="BLOCK_NONE",
-                            ),
-                        ]
+                        system_instruction="You are a strict UPSC examiner. Extract EXACTLY 15 high-quality multiple choice questions. YOU MUST OUTPUT A VALID JSON ARRAY OF OBJECTS."
                     )
                 )
-                
-                raw_results = json_repair.loads(response.text.strip())
-                
-                if isinstance(raw_results, dict) and "results" in raw_results:
-                    raw_results = raw_results["results"]
-                    
-                if isinstance(raw_results, dict) and "questions" in raw_results:
-                    raw_results = raw_results["questions"]
-                    
-                chunk_questions = []
-                if isinstance(raw_results, list):
-                    for q in raw_results:
-                        if not isinstance(q, dict):
-                            continue
-                            
-                        formatted_q = {
-                            "subject": q.get("subject", "General"),
-                            "questionText": q.get("questionText") or q.get("question") or q.get("text", "Missing Question"),
-                            "options": [],
-                            "explanation": q.get("explanation") or q.get("reason", "No explanation provided.")
-                        }
-                        
-                        raw_correct = q.get("correctOptionId") or q.get("correct") or q.get("answer", "a")
-                        if isinstance(raw_correct, str):
-                            formatted_q["correctOptionId"] = raw_correct.strip().lower()
-                        elif isinstance(raw_correct, dict) and "id" in raw_correct:
-                            formatted_q["correctOptionId"] = str(raw_correct["id"]).strip().lower()
-                        elif isinstance(raw_correct, dict) and "text" in raw_correct:
-                            formatted_q["correctOptionId"] = str(raw_correct["text"]).strip().lower()
-                        else:
-                            formatted_q["correctOptionId"] = str(raw_correct).strip().lower()
-                        
-                        options_list = q.get("options", [])
-                        if options_list and isinstance(options_list[0], dict):
-                            formatted_q["options"] = [{"id": str(o.get("id", "a")).lower(), "text": str(o.get("text", ""))[:150]} for o in options_list]
-                        elif options_list and isinstance(options_list[0], str):
-                            formatted_opts = []
-                            letters = ['a', 'b', 'c', 'd', 'e', 'f']
-                            for i, opt_text in enumerate(options_list):
-                                if i < len(letters):
-                                    formatted_opts.append({"id": letters[i], "text": str(opt_text)[:150]})
-                            formatted_q["options"] = formatted_opts
-                            
-                            if isinstance(formatted_q["correctOptionId"], str) and len(formatted_q["correctOptionId"]) > 1:
-                                for opt in formatted_opts:
-                                    if isinstance(opt["text"], str) and (opt["text"].lower().startswith(formatted_q["correctOptionId"][:2]) or formatted_q["correctOptionId"] in opt["text"].lower()):
-                                        formatted_q["correctOptionId"] = opt["id"]
-                                        break
-                        
-                        if isinstance(formatted_q["correctOptionId"], str) and formatted_q["correctOptionId"].endswith(")"):
-                            formatted_q["correctOptionId"] = formatted_q["correctOptionId"][0]
-                            
-                        if isinstance(formatted_q["correctOptionId"], str) and len(formatted_q["correctOptionId"]) > 1 and len(formatted_q["options"]) > 0:
-                            formatted_q["correctOptionId"] = formatted_q["options"][0]["id"]
-                            
-                        chunk_questions.append(formatted_q)
-                return chunk_questions
+                chunk_qs = parse_quiz_json(response.text.strip())
+                if chunk_qs:
+                    return chunk_qs
             except Exception as chunk_ex:
-                import traceback
-                print(f"Chunk {idx + 1} failed: {chunk_ex}")
-                traceback.print_exc()
-                return []
+                print(f"Quiz Chunk {idx + 1} primary failed ({chunk_ex}). Initiating OpenRouter Fallback...")
+
+            openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+            if openrouter_key:
+                try:
+                    async with httpx.AsyncClient() as http_client:
+                        resp = await http_client.post(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {openrouter_key}"},
+                            json={
+                                "model": "openai/gpt-4o-mini",
+                                "messages": [
+                                    {"role": "system", "content": "You are a strict UPSC examiner. Extract EXACTLY 15 high-quality multiple choice questions in a valid JSON array."},
+                                    {"role": "user", "content": chunk_prompt}
+                                ]
+                            },
+                            timeout=60.0
+                        )
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                            or_qs = parse_quiz_json(content)
+                            if or_qs:
+                                print(f"OpenRouter Fallback Succeeded for Quiz Chunk {idx + 1} → generated {len(or_qs)} questions")
+                                return or_qs
+                except Exception as or_err:
+                    print(f"OpenRouter Fallback Failed for Quiz Chunk {idx + 1}: {or_err}")
+
+            return []
 
         async def run_batches(chunk_list, progress_start, progress_end):
             """Process chunks in parallel and update progress dynamically after each finishes."""
