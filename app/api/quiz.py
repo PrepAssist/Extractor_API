@@ -238,7 +238,7 @@ TEXT CONTENT CHUNK:
 """
             try:
                 response = await client.aio.models.generate_content(
-                    model='gemini-2.0-flash',
+                    model='gemini-2.5-flash',
                     contents=chunk_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
@@ -411,7 +411,7 @@ async def generate_ai(req: GenerateAiRequest):
         
         try:
             response = await client.aio.models.generate_content(
-                model='gemini-2.0-flash',
+                model='gemini-2.5-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     temperature=0.9,
