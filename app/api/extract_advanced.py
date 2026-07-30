@@ -863,14 +863,14 @@ async def process_newspaper(req: NewspaperRequest):
     synthesis_payload = filtered_text
     paragraphs = [p.strip() for p in filtered_text.split("\n\n") if len(p.strip()) > 50]
 
-    if client and len(paragraphs) > 10:
+    if client and len(paragraphs) > 6:
         try:
             previews = [f"[{i+1}] {p[:150]}..." for i, p in enumerate(paragraphs)]
             preview_block = "\n".join(previews)
             stage1_prompt = f"""You are a UPSC Examiner analyzing article headlines/openers from {req.provider}:
 {preview_block}
 
-Select the top 8 to 10 most critical article numbers for UPSC Mains examination."""
+Select the top 5 to 6 most critical article numbers for UPSC Mains examination."""
             
             stage1_resp = await asyncio.wait_for(
                 client.aio.models.generate_content(
@@ -889,7 +889,7 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
                     raw_s1 = re.sub(r'^```(?:json)?\s*', '', raw_s1, flags=re.IGNORECASE)
                     raw_s1 = re.sub(r'\s*```$', '', raw_s1).strip()
                 selected_indices = json.loads(raw_s1)
-                if isinstance(selected_indices, list) and len(selected_indices) >= 3:
+                if isinstance(selected_indices, list) and len(selected_indices) >= 2:
                     valid_indices = []
                     for idx in selected_indices:
                         try:
@@ -908,29 +908,29 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
 
     # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract 8 to 10 distinct, high-yield UPSC topics from this pre-filtered text.
+Extract 5 to 6 distinct, high-yield UPSC topics from this pre-filtered text.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
-For EVERY extracted topic/block, you MUST generate an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of AT LEAST 600 TO 700+ WORDS. Do NOT write short summaries. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
+For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~500 TO 600 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 
-### Context & Deep Background (130-150 words)
+### Context & Deep Background (90-110 words)
 Provide a comprehensive multi-paragraph explanation of the news event, key ministries/departments involved, international/national triggers, and detailed contextual background.
 
-### Key Technical Highlights & Data Points (180-220 words)
-Provide 6 to 8 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
+### Key Technical Highlights & Data Points (140-170 words)
+Provide 5 to 7 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
 
-### Constitutional, Legal & Policy Framework (150-180 words)
+### Constitutional, Legal & Policy Framework (110-140 words)
 Detailed multi-paragraph legal and historical breakdown covering specific Articles of the Indian Constitution, Acts of Parliament, Supreme Court judgments (with landmark case names), and committee recommendations (e.g. Sarkaria, Punchhi, 2nd ARC).
 
-### Comparative & Analytical Breakdown (100-120 words)
+### Comparative & Analytical Breakdown (80-100 words)
 Exhaustive analytical comparison discussing socio-economic impacts, administrative bottlenecks, policy trade-offs, and global best practices.
 
-### UPSC Exam Relevance & Key Takeaways (100-120 words)
+### UPSC Exam Relevance & Key Takeaways (80-100 words)
 Exhaustive exam breakdown mapping the topic to GS Paper I/II/III/IV, listing 3 specific Prelims MCQ angles, and 3 high-yield Mains answer writing arguments with keywords.
 
-TOTAL LENGTH PER ARTICLE MUST BE STRICTLY 600 TO 700+ WORDS. Write with maximum analytical detail, depth, and academic rigor."""
+Write with maximum analytical detail, depth, and academic rigor."""
 
     result_text = ""
     parsed_results = []
