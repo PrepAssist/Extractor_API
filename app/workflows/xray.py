@@ -59,14 +59,20 @@ Here is the retrieved context from our verified database:
 
 Analyze the sentence using the provided context from a {subject or 'UPSC'} perspective. 
 If the context is missing, irrelevant, or insufficient, you MUST seamlessly fallback to your own internal UPSC expert knowledge to provide a comprehensive analysis. Do NOT output error messages or state that the context is missing.
-For each field, synthesize a highly relevant academic observation, drawing from standard UPSC references, history, and current affairs. Do not leave fields blank.
+
+CRITICAL QUALITY & FORMATTING RULES:
+1. "deep_dive": Write a comprehensive, multi-paragraph (at least 3-4 detailed sentences) UPSC analysis explaining core conceptual depth, constitutional/policy implications, administrative relevance, and analytical breakdown. NEVER output single-word answers like "High" or generic text.
+2. "history": Write 3-4 detailed sentences tracing historical evolution, background, key committee recommendations, or historical comparisons relevant to this topic.
+3. "current_affairs": Write 3-4 detailed sentences providing contemporary events, news developments, government schemes, or recent metrics over the past 12-24 months.
+4. "references": List 2-3 specific standard UPSC reference books, reports, or commissions (e.g. Laxmikanth, NCERT Class XI Indian Economic Development, Economic Survey, ARC Reports).
+5. "prelims_practice": Generate AT LEAST 3 to 5 challenging UPSC Prelims MCQs. Format each MCQ with clear question numbers, lettered options (a/b/c/d), answer key, and explanation.
 
 Generate a JSON object exactly containing these 5 string keys:
-1. "deep_dive": Explain the core depth based on context.
-2. "current_affairs": Provide current events linked to this based on context.
-3. "prelims_practice": Create one tricky UPSC Prelims-style multiple choice question from the context.
-4. "history": Provide historical background based on context.
-5. "references": List standard books/reports mentioned in context.
+1. "deep_dive"
+2. "current_affairs"
+3. "prelims_practice"
+4. "history"
+5. "references"
 
 Output ONLY raw parseable JSON without any markdown formatting or codeblocks.
 """
