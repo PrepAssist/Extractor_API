@@ -955,7 +955,15 @@ TOTAL LENGTH PER ARTICLE MUST BE STRICTLY 600 TO 700+ WORDS. Write with maximum 
             if result_text.startswith("```"):
                 result_text = re.sub(r'^```(?:json)?\s*', '', result_text, flags=re.IGNORECASE)
                 result_text = re.sub(r'\s*```$', '', result_text).strip()
-            parsed = json.loads(result_text)
+            try:
+                parsed = json.loads(result_text)
+            except Exception as json_err:
+                print(f"[JSON Parse Warning] Direct JSON decode failed: {json_err}. Repairing via json_repair...")
+                if _HAS_JSON_REPAIR:
+                    parsed = _json_repair.loads(result_text)
+                else:
+                    raise json_err
+
             if isinstance(parsed, dict) and "results" in parsed:
                 parsed_results = parsed["results"]
             elif isinstance(parsed, list):
