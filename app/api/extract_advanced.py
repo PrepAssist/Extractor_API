@@ -163,7 +163,7 @@ OUTPUT (raw JSON only):"""
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-2.0-flash',
+                model='gemini-2.5-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -359,7 +359,7 @@ RAW EXTRACT PART {index + 1}:
         client = genai.Client(api_key=api_key)
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-2.0-flash',
+                model='gemini-2.5-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
@@ -701,7 +701,7 @@ async def extract_ocr(req: OCRRequest):
         try:
             client = genai.Client(api_key=api_key)
             response = await client.aio.models.generate_content(
-                model="gemini-2.0-flash",
+                model="gemini-2.5-flash",
                 contents=[
                     prompt,
                     genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
@@ -874,7 +874,7 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
             
             stage1_resp = await asyncio.wait_for(
                 client.aio.models.generate_content(
-                    model='gemini-2.0-flash',
+                    model='gemini-2.5-flash',
                     contents=stage1_prompt,
                     config=genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
@@ -920,7 +920,7 @@ Keep contents concise, analytical, and structured with sub-headings. Focus stric
             
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model='gemini-2.0-flash',
+                model='gemini-2.5-flash',
                 contents=f"{prompt}\n\nTEXT:\n{synthesis_payload}",
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
@@ -978,3 +978,235 @@ Keep contents concise, analytical, and structured with sub-headings. Focus stric
         raise HTTPException(status_code=500, detail="The AI successfully read the document but output 0 items!")
 
     return {"results": parsed_results}
+
+
+# --- CLOUD VAULT PDF SUBJECT SEGREGATION ENGINE ---
+
+CORE_SUBJECTS = ["Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology"]
+OPTIONAL_SUBJECTS = ["Geography", "History", "Public Administration", "Political Science & IR", "Sociology", "Psychology", "Philosophy", "Economics", "Anthropology"]
+OTHER_SUBJECTS = ["Physics", "Chemistry", "Mathematics", "Statistics", "Botany", "Zoology", "Geology", "Agriculture", "Animal Husbandry", "Civil Engineering", "Electrical Engineering", "Mechanical Engineering"]
+ALL_ALLOWED_SUBJECTS = CORE_SUBJECTS + OPTIONAL_SUBJECTS + OTHER_SUBJECTS
+
+SEGREGATE_NOTES_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "subject": {"type": "string"},
+            "categoryType": {"type": "string"},
+            "title": {"type": "string"},
+            "content": {"type": "string"},
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"}
+            }
+        },
+        "required": ["subject", "categoryType", "title", "content", "tags"]
+    }
+}
+
+def sanitize_and_validate_segregated_notes(notes: list, pdf_title: str) -> list:
+    if not isinstance(notes, list) or len(notes) == 0:
+        return [{
+            "subject": "Polity",
+            "categoryType": "core",
+            "title": f"{pdf_title} - General Notes",
+            "content": f"# {pdf_title}\n\nAutomated extraction did not find distinct subject divisions. Notes saved under Polity.",
+            "tags": ["polity", "general"]
+        }]
+
+    validated = []
+    for item in notes:
+        if not isinstance(item, dict):
+            continue
+        raw_subj = str(item.get("subject", "")).strip()
+        matched_subj = "Polity"
+        for s in ALL_ALLOWED_SUBJECTS:
+            if s.lower() == raw_subj.lower():
+                matched_subj = s
+                break
+        else:
+            for s in CORE_SUBJECTS:
+                if s.lower() in raw_subj.lower():
+                    matched_subj = s
+                    break
+
+        cat_type = "core"
+        if matched_subj in CORE_SUBJECTS:
+            cat_type = "core"
+        elif matched_subj in OPTIONAL_SUBJECTS:
+            cat_type = "optional"
+        elif matched_subj in OTHER_SUBJECTS:
+            cat_type = "other"
+
+        clean_title = str(item.get("title", "")).strip()
+        if len(clean_title) < 5:
+            clean_title = f"{pdf_title} - {matched_subj}"
+
+        tags = item.get("tags")
+        clean_tags = []
+        if isinstance(tags, list):
+            clean_tags = [re.sub(r'^#', '', str(t)).lower().strip() for t in tags if str(t).strip()]
+        if not clean_tags:
+            clean_tags = [matched_subj.lower().replace(" ", "")]
+
+        content = str(item.get("content", "")).strip() or f"# {clean_title}\n\nNo content extracted."
+
+        validated.append({
+            "subject": matched_subj,
+            "categoryType": cat_type,
+            "title": clean_title,
+            "content": content,
+            "tags": clean_tags
+        })
+
+    return validated or [{
+        "subject": "Polity",
+        "categoryType": "core",
+        "title": f"{pdf_title} - General Notes",
+        "content": f"# {pdf_title}\n\nAutomated extraction did not find distinct subject divisions. Notes saved under Polity.",
+        "tags": ["polity", "general"]
+    }]
+
+
+async def run_subject_segregation(truncated_text: str, pdf_title: str) -> list:
+    api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+
+    allowed_core_str = ", ".join(CORE_SUBJECTS)
+    allowed_opt_str = ", ".join(OPTIONAL_SUBJECTS)
+
+    system_instruction = f"""You are a high-efficiency UPSC Subject Classifier and Note Summarizer.
+Your task is to take the extracted PDF document text and segregate ALL its key concepts into individual subject notes strictly matching the allowed Notes Tracker subjects.
+
+ALLOWED CORE SUBJECTS: {allowed_core_str}
+ALLOWED OPTIONAL SUBJECTS: {allowed_opt_str}
+
+RULES:
+1. ONLY produce subject notes for subjects actually present in the document.
+2. Subject field MUST strictly match one of the allowed subjects listed above. Do not invent new subject names.
+3. For each subject, provide a clean descriptive title, rich comprehensive Markdown notes (with headers, bullet points, and key terms in bold), and relevant tags (e.g. ["polity", "constitution"]).
+4. "categoryType" MUST be one of "core", "optional", or "other" depending on which list the subject belongs to.
+5. Do NOT output fluff or redundant filler. Focus on high-yield exam facts, concepts, and analytical points."""
+
+    prompt = f"{system_instruction}\n\nDOCUMENT TITLE: {pdf_title}\n\nDOCUMENT TEXT:\n{truncated_text}"
+
+    parsed_notes = None
+
+    if api_key:
+        try:
+            client = genai.Client(api_key=api_key)
+            response = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model='gemini-2.5-flash',
+                    contents=prompt,
+                    config=genai_types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=SEGREGATE_NOTES_SCHEMA
+                    )
+                ),
+                timeout=90.0
+            )
+            if response.text:
+                raw = response.text.strip()
+                if raw.startswith("```"):
+                    raw = re.sub(r'^```(?:json)?\s*', '', raw, flags=re.IGNORECASE)
+                    raw = re.sub(r'\s*```$', '', raw).strip()
+                parsed_notes = json.loads(raw)
+        except Exception as e:
+            print(f"[Segregate API] Gemini 2.5 Flash failed: {e}. Trying OpenRouter fallback...")
+
+    if not parsed_notes and openrouter_key:
+        try:
+            async with httpx.AsyncClient() as client_or:
+                res = await client_or.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {openrouter_key}"},
+                    json={
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt}],
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.2
+                    },
+                    timeout=90.0
+                )
+                res.raise_for_status()
+                data = res.json()
+                raw_content = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                if raw_content:
+                    if raw_content.startswith("```"):
+                        raw_content = re.sub(r'^```(?:json)?\s*', '', raw_content, flags=re.IGNORECASE)
+                        raw_content = re.sub(r'\s*```$', '', raw_content).strip()
+                    parsed = json.loads(raw_content)
+                    if isinstance(parsed, list):
+                        parsed_notes = parsed
+                    elif isinstance(parsed, dict):
+                        parsed_notes = parsed.get("notes") or parsed.get("data") or parsed.get("results")
+        except Exception as e:
+            print(f"[Segregate API] OpenRouter fallback failed: {e}")
+
+    return sanitize_and_validate_segregated_notes(parsed_notes or [], pdf_title)
+
+
+from fastapi import Request
+
+@router.post("/segregate-pdf")
+async def segregate_pdf(
+    request: Request,
+    pdf: Optional[UploadFile] = File(None),
+    fileUrl: Optional[str] = Form(None),
+    pdfTitle: Optional[str] = Form(None)
+):
+    buffer = None
+    title = pdfTitle or "Document"
+    url = fileUrl
+
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+            url = body.get("fileUrl") or url
+            title = body.get("pdfTitle") or body.get("title") or title
+        except Exception as e:
+            print(f"[Segregate API] JSON body parse error: {e}")
+    elif pdf is not None:
+        buffer = await pdf.read()
+        title = pdfTitle or pdf.filename or "Document"
+
+    if not buffer and url:
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(url, timeout=60.0)
+                resp.raise_for_status()
+                buffer = resp.content
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to download PDF from URL: {e}")
+
+    if not buffer:
+        raise HTTPException(status_code=400, detail="Missing PDF file or fileUrl")
+
+    # 1. Extract text using PyMuPDF
+    extracted_text = extract_raw_text(buffer)
+    if not extracted_text or len(extracted_text.strip()) < 50:
+        # Fallback to local OCR if scanned/image PDF
+        try:
+            extracted_text = extract_ocr_text_from_pdf(buffer)
+        except Exception as ocr_err:
+            print(f"[Segregate API] OCR fallback failed: {ocr_err}")
+
+    if not extracted_text or len(extracted_text.strip()) < 50:
+        raise HTTPException(status_code=400, detail="No readable text found in PDF. Ensure the file contains text or clear images.")
+
+    # 2. Clean and truncate text
+    cleaned_text = clean_newspaper_text(extracted_text)
+    truncated_text = cleaned_text[:35000] if len(cleaned_text) > 35000 else cleaned_text
+
+    # 3. Segregate text into UPSC subject notes
+    notes = await run_subject_segregation(truncated_text, title)
+
+    return {
+        "success": True,
+        "notes": notes,
+        "textLength": len(extracted_text)
+    }
+

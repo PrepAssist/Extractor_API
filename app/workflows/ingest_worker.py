@@ -61,7 +61,7 @@ async def process_xray_ingest_job(job_id: str, subject: str):
             prompt = "Extract absolutely all text mechanically from this academic PDF document exactly matching its linear layout natively. Do not summarize, skip, or format using markdown. Process and extract raw content seamlessly across every page."
             
             response = await client.aio.models.generate_content(
-                model='gemini-2.0-flash',
+                model='gemini-2.5-flash',
                 contents=[
                     prompt,
                     genai_types.Part.from_bytes(
