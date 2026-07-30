@@ -779,8 +779,8 @@ RAW_UPSC_SCHEMA_DICT = {
                 'type': 'object',
                 'properties': {
                     'title': {'type': 'string', 'description': 'The exact UPSC Syllabus topic name.'},
-                    'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Syllabus tags'},
-                    'content': {'type': 'string', 'description': 'A concise UPSC Mains analytical summary.'}
+                    'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Syllabus tags e.g. ["GS2", "Polity"]'},
+                    'content': {'type': 'string', 'description': 'An exhaustive, multi-section UPSC Mains & Prelims analysis in markdown containing ### Context, ### Key Highlights, ### Legal & Policy Background, and ### UPSC Takeaways.'}
                 },
                 'required': ['title', 'tags', 'content']
             }
@@ -909,7 +909,23 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
     # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
 Extract 8 to 10 distinct, high-yield UPSC topics from this pre-filtered text.
-Keep contents concise, analytical, and structured with sub-headings. Focus strictly on exam-relevant details."""
+
+CRITICAL FORMATTING & DEPTH REQUIREMENTS FOR EACH ARTICLE:
+In the 'content' string for EVERY extracted topic, you MUST write an exhaustive, highly detailed, multi-paragraph UPSC analysis formatted in clean Markdown. You MUST include ALL FOUR of the following structured sections with sub-headings and bullet points:
+
+### Context
+A detailed 2-3 sentence overview of the news development, key organizations/bodies involved, and current background.
+
+### Key Highlights
+4 to 6 comprehensive, data-rich bullet points detailing facts, metrics, and core aspects. Bold key terms at the start of each bullet point (e.g. * **Operational Scope**: ...).
+
+### Constitutional, Statutory & Policy Background
+Detailed multi-paragraph analytical breakdown covering relevant Articles of the Indian Constitution, Acts of Parliament, Supreme Court judgments, or government policy frameworks.
+
+### UPSC Exam Relevance & Key Takeaways
+Exhaustive analysis detailing significance for GS Paper I/II/III/IV, potential Prelims MCQ angles, and Mains answer writing points.
+
+Do NOT output brief 1-sentence summaries or short single-paragraph blocks. Every article MUST be thoroughly analyzed with rich depth."""
 
     result_text = ""
     parsed_results = []
