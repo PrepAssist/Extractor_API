@@ -780,7 +780,7 @@ RAW_UPSC_SCHEMA_DICT = {
                 'properties': {
                     'title': {'type': 'string', 'description': 'The exact UPSC Syllabus topic name.'},
                     'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Syllabus tags e.g. ["GS2", "Polity"]'},
-                    'content': {'type': 'string', 'description': 'An exhaustive, multi-section UPSC Mains & Prelims analysis in markdown containing ### Context, ### Key Highlights, ### Legal & Policy Background, and ### UPSC Takeaways.'}
+                    'content': {'type': 'string', 'description': 'An exhaustive 600-700+ word multi-section UPSC Mains & Prelims editorial analysis formatted in clean Markdown.'}
                 },
                 'required': ['title', 'tags', 'content']
             }
@@ -910,22 +910,27 @@ Select the top 8 to 10 most critical article numbers for UPSC Mains examination.
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
 Extract 8 to 10 distinct, high-yield UPSC topics from this pre-filtered text.
 
-CRITICAL FORMATTING & DEPTH REQUIREMENTS FOR EACH ARTICLE:
-In the 'content' string for EVERY extracted topic, you MUST write an exhaustive, highly detailed, multi-paragraph UPSC analysis formatted in clean Markdown. You MUST include ALL FOUR of the following structured sections with sub-headings and bullet points:
+CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
+For EVERY extracted topic/block, you MUST generate an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of AT LEAST 600 TO 700+ WORDS. Do NOT write short summaries. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
 
-### Context
-A detailed 2-3 sentence overview of the news development, key organizations/bodies involved, and current background.
+You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 
-### Key Highlights
-4 to 6 comprehensive, data-rich bullet points detailing facts, metrics, and core aspects. Bold key terms at the start of each bullet point (e.g. * **Operational Scope**: ...).
+### Context & Deep Background (130-150 words)
+Provide a comprehensive multi-paragraph explanation of the news event, key ministries/departments involved, international/national triggers, and detailed contextual background.
 
-### Constitutional, Statutory & Policy Background
-Detailed multi-paragraph analytical breakdown covering relevant Articles of the Indian Constitution, Acts of Parliament, Supreme Court judgments, or government policy frameworks.
+### Key Technical Highlights & Data Points (180-220 words)
+Provide 6 to 8 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
 
-### UPSC Exam Relevance & Key Takeaways
-Exhaustive analysis detailing significance for GS Paper I/II/III/IV, potential Prelims MCQ angles, and Mains answer writing points.
+### Constitutional, Legal & Policy Framework (150-180 words)
+Detailed multi-paragraph legal and historical breakdown covering specific Articles of the Indian Constitution, Acts of Parliament, Supreme Court judgments (with landmark case names), and committee recommendations (e.g. Sarkaria, Punchhi, 2nd ARC).
 
-Do NOT output brief 1-sentence summaries or short single-paragraph blocks. Every article MUST be thoroughly analyzed with rich depth."""
+### Comparative & Analytical Breakdown (100-120 words)
+Exhaustive analytical comparison discussing socio-economic impacts, administrative bottlenecks, policy trade-offs, and global best practices.
+
+### UPSC Exam Relevance & Key Takeaways (100-120 words)
+Exhaustive exam breakdown mapping the topic to GS Paper I/II/III/IV, listing 3 specific Prelims MCQ angles, and 3 high-yield Mains answer writing arguments with keywords.
+
+TOTAL LENGTH PER ARTICLE MUST BE STRICTLY 600 TO 700+ WORDS. Write with maximum analytical detail, depth, and academic rigor."""
 
     result_text = ""
     parsed_results = []
