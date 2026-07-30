@@ -1,13 +1,11 @@
 import os
+import httpx
 from dotenv import load_dotenv
-
 from google import genai
-
 from app.services.models import (
     GenerationRequest,
     GenerationResponse
 )
-
 from app.services.response_parser import parse
 
 load_dotenv()
@@ -18,30 +16,48 @@ def _get_genai_client():
         return None
     return genai.Client(api_key=key)
 
-
 class LLMService:
-
     async def generate(
-
         self,
-
         request: GenerationRequest
-
     ) -> GenerationResponse:
-
         client = _get_genai_client()
-        if not client:
-            raise ValueError("Google Gemini API Key is missing in environment variables.")
+        
+        if client:
+            try:
+                response = client.models.generate_content(
+                    model=request.model.value,
+                    contents=request.prompt
+                )
+                return parse(response)
+            except Exception as e:
+                print(f"[LLMService] Google Gemini call failed ({e}). Attempting OpenRouter failover...")
 
-        response = client.models.generate_content(
+        # OpenRouter Failover
+        openrouter_key = os.getenv("OPENROUTER_API_KEY") or ""
+        if openrouter_key:
+            try:
+                async with httpx.AsyncClient(timeout=60.0) as http_client:
+                    resp = await http_client.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {openrouter_key}",
+                            "Content-Type": "application/json"
+                        },
+                        json={
+                            "model": "openai/gpt-4o-mini",
+                            "messages": [{"role": "user", "content": request.prompt}],
+                            "temperature": request.temperature
+                        }
+                    )
+                    if resp.status_code == 200:
+                        content = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                        return GenerationResponse(success=True, text=content, model="openai/gpt-4o-mini")
+                    else:
+                        print(f"[LLMService] OpenRouter failover returned status {resp.status_code}: {resp.text}")
+            except Exception as or_err:
+                print(f"[LLMService] OpenRouter failover exception: {or_err}")
 
-            model=request.model.value,
-
-            contents=request.prompt
-
-        )
-
-        return parse(response)
-
+        raise ValueError("All LLM providers (Google Gemini and OpenRouter fallback) failed.")
 
 llm_service = LLMService()
