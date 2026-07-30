@@ -30,8 +30,8 @@ class EmbeddingService:
             )
             return response.embeddings[0].values
         except Exception as e:
-            print(f"Embedding error: {e}")
-            raise
+            print(f"[EmbeddingService] Warning: Vector embedding failed ({e}). Using zero-vector fallback.")
+            return [0.0] * (dimensionality or 768)
 
     def embed_rag(self, query: str) -> List[float]:
         """
