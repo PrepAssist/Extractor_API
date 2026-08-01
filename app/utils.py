@@ -130,7 +130,7 @@ def clean_newspaper_text(raw_text: str) -> str:
 
     return cleaned
 
-def score_and_filter_upsc_content(cleaned_text: str, target_max_chars: int = 70000) -> str:
+def score_and_filter_upsc_content(cleaned_text: str, target_max_chars: int = 45000) -> str:
     if not cleaned_text:
         return ""
     if len(cleaned_text) <= target_max_chars:
@@ -180,17 +180,17 @@ def score_and_filter_upsc_content(cleaned_text: str, target_max_chars: int = 700
         category_buckets[cat_key].sort(key=lambda x: x['score'], reverse=True)
 
     category_caps = {
-        'INTERNATIONAL_RELATIONS': 6,
-        'POLITY_GOVERNANCE': 10,
-        'ECONOMY_FINANCE': 10,
-        'AGRICULTURE_RURAL': 8,
-        'ENVIRONMENT_GEOGRAPHY': 10,
-        'SCIENCE_TECH_DEFENSE': 8,
-        'HISTORY_CULTURE': 8,
-        'SOCIOLOGY_SOCIAL_ISSUES': 8,
-        'ANTHROPOLOGY_TRIBAL': 8,
-        'PUBLIC_ADMIN_ETHICS': 8,
-        'OTHER_UPSC': 6
+        'INTERNATIONAL_RELATIONS': 4,
+        'POLITY_GOVERNANCE': 8,
+        'ECONOMY_FINANCE': 8,
+        'AGRICULTURE_RURAL': 6,
+        'ENVIRONMENT_GEOGRAPHY': 8,
+        'SCIENCE_TECH_DEFENSE': 6,
+        'HISTORY_CULTURE': 6,
+        'SOCIOLOGY_SOCIAL_ISSUES': 6,
+        'ANTHROPOLOGY_TRIBAL': 6,
+        'PUBLIC_ADMIN_ETHICS': 6,
+        'OTHER_UPSC': 4
     }
 
     category_selected_counts = {cat: 0 for cat in category_caps.keys()}
