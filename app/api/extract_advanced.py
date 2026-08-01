@@ -908,7 +908,7 @@ Select the top 10 most critical article numbers for UPSC Mains examination."""
 
     # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract EXACTLY 10 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 10 articles."""
+Extract EXACTLY 10 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 10 articles.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
 For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~750 TO 900 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
