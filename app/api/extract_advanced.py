@@ -948,7 +948,7 @@ Write with maximum analytical detail, depth, and academic rigor."""
                     response_schema=RAW_UPSC_SCHEMA_DICT
                 )
             ),
-            timeout=120.0
+            timeout=270.0
         )
         result_text = response.text.strip() if response.text else ""
         if result_text:
@@ -986,7 +986,7 @@ Write with maximum analytical detail, depth, and academic rigor."""
                             {"role": "user", "content": f"{prompt}\n\nTEXT:\n{synthesis_payload}"}
                         ]
                     },
-                    timeout=120.0
+                    timeout=270.0
                 )
                 or_resp.raise_for_status()
                 or_data = or_resp.json()
