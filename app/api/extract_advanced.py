@@ -911,24 +911,24 @@ Select the top 10 to 12 most critical article numbers for UPSC Mains examination
 Extract between 10 and 12 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 10 topics, and do not return more than 12 topics.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
-For EVERY extracted topic/block, write an EXTREMELY DETAILED, EXHAUSTIVE, ACADEMIC UPSC MASTER MENTOR ANALYSIS of ~1,200 TO 1,500 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
+For EVERY extracted topic/block, write an EXTREMELY DETAILED, EXHAUSTIVE, ACADEMIC UPSC MASTER MENTOR ANALYSIS of ~3,500 TO 4,000 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 
-### Context & Deep Background (250-300 words)
+### Context & Deep Background (750-900 words)
 Provide a comprehensive multi-paragraph explanation of the news event, key ministries/departments involved, international/national triggers, and detailed contextual background.
 
-### Key Technical Highlights & Data Points (350-450 words)
-Provide 10 to 12 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
+### Key Technical Highlights & Data Points (900-1100 words)
+Provide 15 to 20 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
 
-### Constitutional, Legal & Policy Framework (300-350 words)
+### Constitutional, Legal & Policy Framework (800-950 words)
 Detailed multi-paragraph legal and historical breakdown covering specific Articles of the Indian Constitution, Acts of Parliament, Supreme Court judgments (with landmark case names), and committee recommendations (e.g. Sarkaria, Punchhi, 2nd ARC).
 
-### Comparative & Analytical Breakdown (200-250 words)
+### Comparative & Analytical Breakdown (500-600 words)
 Exhaustive analytical comparison discussing socio-economic impacts, administrative bottlenecks, policy trade-offs, and global best practices.
 
-### UPSC Exam Relevance & Key Takeaways (200-250 words)
-Exhaustive exam breakdown mapping the topic to GS Paper I/II/III/IV, listing 5 specific Prelims MCQ angles, and 5 high-yield Mains answer writing arguments with keywords.
+### UPSC Exam Relevance & Key Takeaways (550-650 words)
+Exhaustive exam breakdown mapping the topic to GS Paper I/II/III/IV, listing 10 specific Prelims MCQ angles, and 10 high-yield Mains answer writing arguments with keywords.
 
 Write with maximum analytical detail, depth, and academic rigor."""
 
