@@ -945,7 +945,8 @@ Write with maximum analytical detail, depth, and academic rigor."""
                 contents=f"{prompt}\n\nTEXT:\n{synthesis_payload}",
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=RAW_UPSC_SCHEMA_DICT
+                    response_schema=RAW_UPSC_SCHEMA_DICT,
+                    max_output_tokens=60000
                 )
             ),
             timeout=270.0
