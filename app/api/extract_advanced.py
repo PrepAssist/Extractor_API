@@ -849,7 +849,7 @@ async def process_newspaper(req: NewspaperRequest):
 
     # 3. Pillar 1 & 2: Local Regex Noise Cleaner & UPSC Keyword Scorer
     cleaned_text = clean_newspaper_text(extracted_text)
-    filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=20000)
+    filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=45000)
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     openrouter_key = os.environ.get("OPENROUTER_API_KEY")
@@ -863,14 +863,14 @@ async def process_newspaper(req: NewspaperRequest):
     synthesis_payload = filtered_text
     paragraphs = [p.strip() for p in filtered_text.split("\n\n") if len(p.strip()) > 50]
 
-    if client and len(paragraphs) > 6:
+    if client and len(paragraphs) > 10:
         try:
             previews = [f"[{i+1}] {p[:150]}..." for i, p in enumerate(paragraphs)]
             preview_block = "\n".join(previews)
             stage1_prompt = f"""You are a UPSC Examiner analyzing article headlines/openers from {req.provider}:
 {preview_block}
 
-Select the top 5 to 6 most critical article numbers for UPSC Mains examination."""
+Select the top 10 most critical article numbers for UPSC Mains examination."""
             
             stage1_resp = await asyncio.wait_for(
                 client.aio.models.generate_content(
@@ -908,7 +908,7 @@ Select the top 5 to 6 most critical article numbers for UPSC Mains examination."
 
     # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract 5 to 6 distinct, high-yield UPSC topics from this pre-filtered text.
+Extract 10 distinct, high-yield UPSC topics from this pre-filtered text.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
 For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~500 TO 600 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
