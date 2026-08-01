@@ -974,6 +974,22 @@ Write with maximum analytical detail, depth, and academic rigor."""
         if not openrouter_key:
             raise HTTPException(status_code=500, detail=f"Gemini Validation Crash: {gError}. No OpenRouter fallback available.")
             
+        or_prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
+Extract EXACTLY 10 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 10 articles.
+
+CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
+For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~1,000 TO 1,200 WORDS.
+
+You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
+
+### Context & Deep Background (200-250 words)
+### Key Technical Highlights & Data Points (250-300 words)
+### Constitutional, Legal & Policy Framework (250-300 words)
+### Comparative & Analytical Breakdown (150-180 words)
+### UPSC Exam Relevance & Key Takeaways (150-180 words)
+
+Write with maximum analytical detail, depth, and academic rigor."""
+
         try:
             async with httpx.AsyncClient() as client_or:
                 or_resp = await client_or.post(
@@ -982,9 +998,10 @@ Write with maximum analytical detail, depth, and academic rigor."""
                     json={
                         "model": "openai/gpt-4o-mini",
                         "response_format": { "type": "json_schema", "json_schema": { "name": "upsc_articles", "schema": RAW_UPSC_SCHEMA_DICT } },
+                        "max_tokens": 16384,
                         "messages": [
                             {"role": "system", "content": "You are a top-tier UPSC Civil Services Examiner. Return a JSON object with a 'results' array."},
-                            {"role": "user", "content": f"{prompt}\n\nTEXT:\n{synthesis_payload}"}
+                            {"role": "user", "content": f"{or_prompt}\n\nTEXT:\n{synthesis_payload}"}
                         ]
                     },
                     timeout=270.0
