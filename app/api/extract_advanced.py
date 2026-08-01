@@ -849,7 +849,7 @@ async def process_newspaper(req: NewspaperRequest):
 
     # 3. Pillar 1 & 2: Local Regex Noise Cleaner & UPSC Keyword Scorer
     cleaned_text = clean_newspaper_text(extracted_text)
-    filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=45000)
+    filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=70000)
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     openrouter_key = os.environ.get("OPENROUTER_API_KEY")
@@ -863,14 +863,14 @@ async def process_newspaper(req: NewspaperRequest):
     synthesis_payload = filtered_text
     paragraphs = [p.strip() for p in filtered_text.split("\n\n") if len(p.strip()) > 50]
 
-    if client and len(paragraphs) > 10:
+    if client and len(paragraphs) > 12:
         try:
             previews = [f"[{i+1}] {p[:150]}..." for i, p in enumerate(paragraphs)]
             preview_block = "\n".join(previews)
             stage1_prompt = f"""You are a UPSC Examiner analyzing article headlines/openers from {req.provider}:
 {preview_block}
 
-Select the top 10 most critical article numbers for UPSC Mains examination."""
+Select the top 12 most critical article numbers for UPSC Mains examination."""
             
             stage1_resp = await asyncio.wait_for(
                 client.aio.models.generate_content(
@@ -908,26 +908,26 @@ Select the top 10 most critical article numbers for UPSC Mains examination."""
 
     # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract 10 distinct, high-yield UPSC topics from this pre-filtered text.
+Extract EXACTLY 12 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 12 articles.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
-For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~500 TO 600 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
+For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~750 TO 900 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 
-### Context & Deep Background (90-110 words)
+### Context & Deep Background (150-180 words)
 Provide a comprehensive multi-paragraph explanation of the news event, key ministries/departments involved, international/national triggers, and detailed contextual background.
 
-### Key Technical Highlights & Data Points (140-170 words)
-Provide 5 to 7 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
+### Key Technical Highlights & Data Points (200-250 words)
+Provide 7 to 9 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
 
-### Constitutional, Legal & Policy Framework (110-140 words)
+### Constitutional, Legal & Policy Framework (180-220 words)
 Detailed multi-paragraph legal and historical breakdown covering specific Articles of the Indian Constitution, Acts of Parliament, Supreme Court judgments (with landmark case names), and committee recommendations (e.g. Sarkaria, Punchhi, 2nd ARC).
 
-### Comparative & Analytical Breakdown (80-100 words)
+### Comparative & Analytical Breakdown (120-150 words)
 Exhaustive analytical comparison discussing socio-economic impacts, administrative bottlenecks, policy trade-offs, and global best practices.
 
-### UPSC Exam Relevance & Key Takeaways (80-100 words)
+### UPSC Exam Relevance & Key Takeaways (120-150 words)
 Exhaustive exam breakdown mapping the topic to GS Paper I/II/III/IV, listing 3 specific Prelims MCQ angles, and 3 high-yield Mains answer writing arguments with keywords.
 
 Write with maximum analytical detail, depth, and academic rigor."""
