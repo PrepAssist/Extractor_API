@@ -859,56 +859,12 @@ async def process_newspaper(req: NewspaperRequest):
 
     client = genai.Client(api_key=api_key) if api_key else None
 
-    # 4. Pillar 4: 2-Stage Pipeline (Headline Screening -> Deep Synthesis)
+    # 4. Pillar 4: Bypassed Stage 1 screening to prevent input text starvation
     synthesis_payload = filtered_text
-    paragraphs = [p.strip() for p in filtered_text.split("\n\n") if len(p.strip()) > 50]
-
-    if client and len(paragraphs) > 12:
-        try:
-            previews = [f"[{i+1}] {p[:150]}..." for i, p in enumerate(paragraphs)]
-            preview_block = "\n".join(previews)
-            stage1_prompt = f"""You are a UPSC Examiner analyzing article headlines/openers from {req.provider}:
-{preview_block}
-
-Select the top 10 to 12 most critical article numbers for UPSC Mains examination."""
-            
-            stage1_resp = await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model='gemini-2.5-flash',
-                    contents=stage1_prompt,
-                    config=genai_types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema={'type': 'array', 'items': {'type': 'integer'}}
-                    )
-                ),
-                timeout=30.0
-            )
-            if stage1_resp.text:
-                raw_s1 = stage1_resp.text.strip()
-                if raw_s1.startswith("```"):
-                    raw_s1 = re.sub(r'^```(?:json)?\s*', '', raw_s1, flags=re.IGNORECASE)
-                    raw_s1 = re.sub(r'\s*```$', '', raw_s1).strip()
-                selected_indices = json.loads(raw_s1)
-                if isinstance(selected_indices, list) and len(selected_indices) >= 2:
-                    valid_indices = []
-                    for idx in selected_indices:
-                        try:
-                            val = int(idx)
-                            if 1 <= val <= len(paragraphs):
-                                valid_indices.append(val)
-                        except (ValueError, TypeError):
-                            continue
-                    if valid_indices:
-                        selected_paragraphs = [paragraphs[i-1] for i in valid_indices]
-                        synthesis_payload = "\n\n".join(selected_paragraphs)
-                        print(f"[Pillar 4] Stage 1 screened {len(paragraphs)} articles down to top {len(selected_paragraphs)} selected articles.")
-        except Exception as stage1_err:
-            print(f"[Pillar 4 Stage 1 Warning] {stage1_err}. Proceeding with full filtered payload.")
-            synthesis_payload = filtered_text
 
     # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
     prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract between 10 and 12 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 10 topics, and do not return more than 12 topics.
+Extract between 9 and 12 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 9 topics, and do not return more than 12 topics.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
 For EVERY extracted topic/block, write an EXTREMELY DETAILED, EXHAUSTIVE, ACADEMIC UPSC MASTER MENTOR ANALYSIS of ~3,500 TO 4,000 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
@@ -969,13 +925,17 @@ Write with maximum analytical detail, depth, and academic rigor."""
                 parsed_results = parsed["results"]
             elif isinstance(parsed, list):
                 parsed_results = parsed
+
+            # If Gemini succeeded but generated fewer than 9 blocks, force fallback to OpenRouter
+            if not isinstance(parsed_results, list) or len(parsed_results) < 9:
+                raise ValueError(f"Gemini returned only {len(parsed_results) if parsed_results else 0} blocks, below minimum target of 9.")
     except Exception as gError:
         print(f"Gemini Processing Failed: {gError}. Initiating OpenRouter Fallback...")
         if not openrouter_key:
             raise HTTPException(status_code=500, detail=f"Gemini Validation Crash: {gError}. No OpenRouter fallback available.")
             
         or_prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract EXACTLY 10 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 10 articles.
+Extract EXACTLY 9 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 9 articles.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
 For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~1,000 TO 1,200 WORDS.
