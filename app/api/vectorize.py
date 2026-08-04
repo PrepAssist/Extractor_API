@@ -11,11 +11,12 @@ async def generate_upsc_identity(text: str) -> list[float]:
         raise Exception("Missing Native Google API Credentials.")
     
     task_text = f"Represent this UPSC academic sentence for retrieval: {text}"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key={api_key}"
+    # gemini-embedding-001 natively supports outputDimensionality 3072 on v1 API
+    url = f"https://generativelanguage.googleapis.com/v1/models/gemini-embedding-001:embedContent?key={api_key}"
     
     async with httpx.AsyncClient() as client:
         response = await client.post(url, json={
-            "model": "models/text-embedding-004",
+            "model": "models/gemini-embedding-001",
             "content": {"parts": [{"text": task_text}]},
             "outputDimensionality": 3072
         })

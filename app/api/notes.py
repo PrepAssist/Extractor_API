@@ -11,6 +11,7 @@ from app.firebase.firestore import db
 from firebase_admin import firestore
 from app.auth.dependencies import get_current_user
 from app.api.vectorize import process_vectorize_note
+from app.constants.prompts import get_notes_merge_prompt
 
 router = APIRouter(prefix="/notes", tags=["Notes"])
 
@@ -372,24 +373,7 @@ async def merge_updates(req: MergeUpdatesRequest):
              for i, u in enumerate(req.updates)]
         )
 
-        prompt = f"""You are a hyper-intelligent UPSC Civil Services exam mentor specializing exclusively in synthesizing robust conceptual structures.
-
-Your objective is to seamlessly MERGE and SUMMARIZE new global current affairs updates strictly into the user's existing core Notes, explicitly retaining all foundational information securely.
-
-### Existing Core Notes:
-{req.existingContent}
-
-### Newly Detected Constraints (Global Updates):
-{updates_string}
-
-INSTRUCTIONS:
-1. Meticulously synthesize all provided updates (Global News & Vault Data) into the existing notes.
-2. If the existing notes have logical sections (e.g., ### Headers), interweave new updates into their corresponding sections based on context.
-3. If an update introduces a new dimension, create a professional "### Contemporary Context" or specific sub-header to house it.
-4. Prioritize factual density and academic depth; bold key terms and use clean bullet points for readability.
-5. Ensure the final document flows as a single, cohesive, and deeply exhaustive study manual.
-6. Explicitly retain the student's original foundational information; do not summarize the original notes away.
-7. OUTPUT STRICTLY THE RAW MARKDOWN TEXT. NO INTRODUCTIONS, NO CODE BLOCKS, NO CONVERSATIONAL CHATTER. DO NOT add any 'Sources Integrated' or footer section at the end."""
+        prompt = get_notes_merge_prompt(req.existingContent, updates_string)
 
         async with httpx.AsyncClient() as client:
             res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={

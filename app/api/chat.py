@@ -59,10 +59,15 @@ async def ai_mentor_agent(req: AgentRequest):
 
     mapped_messages = [{"role": "system", "content": system_prompt}]
     for msg in req.messages:
-        role = "assistant" if msg.get("role") == "model" else "user"
+        role = "assistant" if msg.get("role") in ["model", "assistant"] else "user"
         content = ""
-        if "parts" in msg and len(msg["parts"]) > 0:
-            content = msg["parts"][0].get("text", "")
+        if "parts" in msg and isinstance(msg["parts"], list) and len(msg["parts"]) > 0:
+            if isinstance(msg["parts"][0], dict):
+                content = msg["parts"][0].get("text", "")
+            else:
+                content = str(msg["parts"][0])
+        elif "content" in msg:
+            content = str(msg.get("content", ""))
         mapped_messages.append({"role": role, "content": content})
 
     api_key = settings.OPENROUTER_API_KEY or os.environ.get("OPENROUTER_API_KEY")

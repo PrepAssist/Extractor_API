@@ -19,12 +19,95 @@ from app.config.settings import settings
 import uuid
 import mimetypes
 from app.utils import clean_newspaper_text, score_and_filter_upsc_content
+from app.constants.prompts import (
+    get_study_notes_extraction_prompt,
+    get_pdf_general_extraction_prompt,
+    get_current_affairs_prompt,
+    get_pdf_segregation_prompt,
+    HANDWRITTEN_NOTES_EXTRACTION_PROMPT,
+    OPENROUTER_FALLBACK_SYSTEM_PROMPT,
+)
 
 
 def extract_raw_docx_text(buffer: bytes) -> str:
     docx_file = io.BytesIO(buffer)
     result = mammoth.extract_raw_text(docx_file)
     return result.value
+
+
+# Keys that identify book front-matter / table-of-contents content which must NEVER
+# be included in study notes regardless of what the AI returns.
+_FRONT_MATTER_KEYS = {
+    'about the author', 'about author', 'preface', 'foreword', 'introduction to the book',
+    'table of contents', 'contents', 'new chapters', 'new appendices',
+    'changes in this edition', 'year-wise break-up', 'year wise break up',
+    'year-wise break up', 'year-wise breakup', 'acknowledgements', 'acknowledgment',
+    'bibliography', 'index', 'appendix', 'appendices', 'new appendices and chapters',
+    'publisher', 'copyright', 'isbn', 'edition', 'printed by', 'dedication',
+    'preface to the', 'note to the', 'prologue', 'epilogue',
+}
+
+def _is_front_matter_key(key: str) -> bool:
+    k = key.lower().strip()
+    return any(fm in k for fm in _FRONT_MATTER_KEYS)
+
+def format_json_val_to_markdown(val, depth: int = 0) -> str:
+    """Recursively converts nested JSON dicts/lists or stringified Python dicts into clean Markdown text.
+    Front-matter keys (About the Author, Preface, Appendices etc.) are silently discarded."""
+    if isinstance(val, str):
+        trimmed = val.strip()
+        if (trimmed.startswith('{') and trimmed.endswith('}')) or (trimmed.startswith('[') and trimmed.endswith(']')):
+            try:
+                import json_repair
+                parsed_val = json_repair.loads(trimmed)
+                if isinstance(parsed_val, (dict, list)):
+                    return format_json_val_to_markdown(parsed_val, depth=depth)
+            except Exception:
+                pass
+        return trimmed
+    elif isinstance(val, list):
+        items = []
+        for item in val:
+            # Skip list items that are themselves front-matter dicts (Year: 1993, Marks: 89)
+            if isinstance(item, dict) and all(k.lower() in ('year', 'marks', 'questions', 'no', 'number') for k in item.keys()):
+                continue
+            formatted_item = format_json_val_to_markdown(item, depth=depth + 1)
+            clean_item = formatted_item.lstrip('- ').strip()
+            if clean_item:
+                items.append(f"- {clean_item}")
+        return "\n".join(items)
+    elif isinstance(val, dict):
+        lines = []
+        for k, v in val.items():
+            str_k = str(k).strip()
+
+            # HARD FILTER: skip any front-matter keys at any depth
+            if _is_front_matter_key(str_k):
+                print(f"[FORMAT FILTER] Skipping front-matter key: '{str_k}'")
+                continue
+
+            if str_k.lower() in ('notes', 'study_notes', 'description') and isinstance(v, (list, str)):
+                lines.append(format_json_val_to_markdown(v, depth=depth))
+                continue
+
+            if depth == 0:
+                # Top-level major section header
+                formatted_sub = format_json_val_to_markdown(v, depth=depth + 1)
+                if formatted_sub.strip():
+                    lines.append(f"### {str_k}\n\n{formatted_sub}")
+            else:
+                # Nested attributes: format as inline bold bullet points to prevent heading overcrowding
+                if isinstance(v, (dict, list)):
+                    formatted_sub = format_json_val_to_markdown(v, depth=depth + 1)
+                    if formatted_sub.strip():
+                        lines.append(f"**{str_k}:**\n{formatted_sub}")
+                else:
+                    clean_v = str(v).strip()
+                    if clean_v:
+                        lines.append(f"- **{str_k}:** {clean_v}")
+        return "\n\n".join(lines)
+    else:
+        return str(val)
 
 router = APIRouter(prefix="/extract/advanced", tags=["Advanced Extraction"])
 
@@ -142,21 +225,7 @@ async def process_chunk(chunk_text: str, index: int, api_key: str, allowed_subje
     # Keep each chunk small so Gemini output doesn't get truncated mid-JSON
     # 25K chars produces ~6-8K token responses — safely within the 8192 token output limit
     allowed_list = allowed_subjects_str if allowed_subjects_str else '"Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology"'
-    prompt = f"""You are an expert UPSC instructor. Classify this PDF extract into UPSC subjects.
-
-ALLOWED SUBJECTS (use EXACT keys): {allowed_list}
-
-RULES:
-1. Output ONLY a raw JSON object — no markdown fences, no backticks, no explanation.
-2. Keys MUST be from the allowed subjects list above. IF A TOPIC IS NOT IN THE ALLOWED SUBJECTS LIST, DO NOT CREATE IT. MAPPING IT TO THE CLOSEST EXISTING SUBJECT IS PREFERRED OVER OMITTING.
-3. Values MUST be detailed Markdown study notes preserving all facts from the original text.
-4. Omit subjects with no relevant data.
-5. Keep Markdown values concise — use bullet points where appropriate to avoid token overflow.
-
-RAW TEXT PART {index + 1}:
-{chunk_text}
-
-OUTPUT (raw JSON only):"""
+    prompt = get_study_notes_extraction_prompt(chunk_text, index, allowed_list)
 
     result_text = ""
     try:
@@ -167,6 +236,7 @@ OUTPUT (raw JSON only):"""
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=8192,
+                    response_mime_type="application/json"
                 )
             ),
             timeout=60.0
@@ -174,7 +244,7 @@ OUTPUT (raw JSON only):"""
         result_text = response.text.strip() if response.text else ""
     except Exception as gError:
         print(f"Gemini Chunk {index + 1} Failed: {gError}. Initiating OpenRouter Fallback...")
-        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+        openrouter_key = getattr(settings, "OPENROUTER_API_KEY", None) or os.environ.get("OPENROUTER_API_KEY")
         if openrouter_key:
             try:
                 async with httpx.AsyncClient() as http_or:
@@ -183,7 +253,9 @@ OUTPUT (raw JSON only):"""
                         headers={"Authorization": f"Bearer {openrouter_key}"},
                         json={
                             "model": "openai/gpt-4o-mini",
+                            "response_format": {"type": "json_object"},
                             "messages": [
+                                {"role": "system", "content": OPENROUTER_FALLBACK_SYSTEM_PROMPT},
                                 {"role": "user", "content": prompt}
                             ]
                         },
@@ -215,18 +287,33 @@ OUTPUT (raw JSON only):"""
                 valid_subjects = ["Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology", "Current Affairs"]
             
             sanitized = {}
-            default_fallback_subject = valid_subjects[0] if valid_subjects else "Current Affairs"
             for raw_k, val in parsed.items():
                 if not val or not str(val).strip():
                     continue
                 matched_subject = map_key_to_allowed_subject(raw_k, valid_subjects)
                 if not matched_subject:
-                    matched_subject = default_fallback_subject
+                    # Skip unmapped non-syllabus metadata (prefaces, publisher notes, etc.)
+                    continue
                 
+                formatted_val = format_json_val_to_markdown(val)
+                
+                # Last-resort guard: if the formatted value still looks like a raw Python/JSON dict
+                # (e.g. starts with { or [), convert it one more time or skip it
+                stripped_check = formatted_val.strip()
+                if stripped_check.startswith('{') or stripped_check.startswith('['):
+                    try:
+                        import json_repair as _jr
+                        re_parsed = _jr.loads(stripped_check)
+                        formatted_val = format_json_val_to_markdown(re_parsed)
+                    except Exception:
+                        # Cannot recover — skip this value entirely
+                        print(f"[WARN] Chunk {index+1}: Discarding unformattable raw dict value for key '{raw_k}'")
+                        continue
+
                 if matched_subject not in sanitized:
-                    sanitized[matched_subject] = str(val)
+                    sanitized[matched_subject] = formatted_val
                 else:
-                    sanitized[matched_subject] += "\n\n" + str(val)
+                    sanitized[matched_subject] += "\n\n" + formatted_val
             return sanitized
 
         print(f"Chunk {index + 1} returned non-dict: {type(parsed)}")
@@ -272,19 +359,13 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             update_job_progress(job_id, 0, f"Text extraction failed: {str(e)}", state="Failed")
             raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
 
-    # Cap at 8 chunks — sample evenly across the full document so we always
-    # cover the beginning, middle and end rather than just the first 8 sections.
-    MAX_CHUNKS = 8
-    MAX_CHUNK_LENGTH = 60_000  # 60K chars → safe JSON output within 8192 token limit
-    raw_chunks = [extracted_text[i : i + MAX_CHUNK_LENGTH]
-                  for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH)]
-
-    if len(raw_chunks) > MAX_CHUNKS:
-        step = len(raw_chunks) / MAX_CHUNKS
-        text_chunks = [raw_chunks[int(i * step)] for i in range(MAX_CHUNKS)]
-        print(f"PDF has {len(raw_chunks)} chunks — sampling {MAX_CHUNKS} evenly.")
-    else:
-        text_chunks = raw_chunks
+    # Fully Dynamic Adaptive Chunking Algorithm (handles 2MB to 100MB PDFs with 0% text loss)
+    total_len = len(extracted_text)
+    CHUNK_SIZE = 60_000  # 60K chars per chunk
+    num_chunks = max(1, math.ceil(total_len / CHUNK_SIZE))
+    
+    text_chunks = [extracted_text[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE] for i in range(num_chunks)]
+    print(f"PDF size: {len(buffer)} bytes (~{total_len} chars) -> dynamically split into {len(text_chunks)} parallel chunks (0% text lost).")
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
@@ -313,16 +394,30 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     results = await asyncio.gather(*tasks)
 
     # Matrix Merging
-    merged_chunks = {}
+    raw_merged = {}
     for chunk_obj in results:
         if not chunk_obj:
             continue
         for subject, content in chunk_obj.items():
             if isinstance(content, str) and len(content.strip()) > 10:
-                if subject not in merged_chunks:
-                    merged_chunks[subject] = content
+                if subject not in raw_merged:
+                    raw_merged[subject] = content
                 else:
-                    merged_chunks[subject] += "\n\n" + content
+                    raw_merged[subject] += "\n\n" + content
+
+    # Consolidation: Prevent 1-2 line thin fragment notes (< 500 chars)
+    merged_chunks = {}
+    if raw_merged:
+        dominant_subject = max(raw_merged.keys(), key=lambda k: len(raw_merged[k]))
+        for subject, content in raw_merged.items():
+            formatted_content = format_json_val_to_markdown(content).strip()
+            if len(formatted_content) >= 500 or subject == dominant_subject:
+                merged_chunks[subject] = formatted_content
+            else:
+                # Merge thin snippet into dominant primary subject note under a clear section
+                if dominant_subject not in merged_chunks:
+                    merged_chunks[dominant_subject] = format_json_val_to_markdown(raw_merged[dominant_subject]).strip()
+                merged_chunks[dominant_subject] += f"\n\n### Related Observations ({subject})\n" + formatted_content
 
     if not merged_chunks:
         if extracted_text and len(extracted_text.strip()) > 50:
@@ -338,22 +433,7 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
 
 
 async def process_single_pdf_chunk(chunk_text: str, index: int, api_key: str):
-    prompt = f"""You are an expert UPSC instructor. I have extracted raw text from a PDF study document. 
-Your job is to read the raw, messy text and instantly clean it up into highly readable, structurally brilliant Markdown Study Notes.
-
-CRITICAL INSTRUCTION: DO NOT summarize the content into short key points. You MUST retain all the comprehensive paragraphs, detailed explanations, and factual depths natively present in the text. 
-Convert the messy raw text into fully comprehensive, highly detailed readable textbook-style notes.
-
-Format using:
-- # Main Headers
-- ## Sub-Topics
-- Keep full paragraphs and detailed explanations intact.
-- **Bold** critical keywords.
-
-DO NOT hallucinate information not present in the text. Simply clean up and structure the messiness of the raw PDF extraction into a beautiful, highly detailed Markdown textbook chapter for a student.
-
-RAW EXTRACT PART {index + 1}:
-{chunk_text}"""
+    prompt = get_pdf_general_extraction_prompt(chunk_text, index)
 
     try:
         client = genai.Client(api_key=api_key)
@@ -362,7 +442,7 @@ RAW EXTRACT PART {index + 1}:
                 model='gemini-2.5-flash',
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
-                    max_output_tokens=8192,
+                    max_output_tokens=16384,
                 )
             ),
             timeout=60.0
@@ -481,18 +561,13 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
             "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
         }
 
-    # Parallel chunking strategy (massively reduces total turnaround time)
-    MAX_CHUNKS = 8
-    MAX_CHUNK_LENGTH = 60_000  # 60K chars to stay safely within limits
-    raw_chunks = [extracted_text[i : i + MAX_CHUNK_LENGTH]
-                  for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH)]
-
-    if len(raw_chunks) > MAX_CHUNKS:
-        step = len(raw_chunks) / MAX_CHUNKS
-        text_chunks = [raw_chunks[int(i * step)] for i in range(MAX_CHUNKS)]
-        print(f"PDF has {len(raw_chunks)} chunks — sampling {MAX_CHUNKS} evenly.")
-    else:
-        text_chunks = raw_chunks
+    # Fully Dynamic Adaptive Chunking Algorithm (handles 2MB to 100MB PDFs with 0% text loss)
+    total_len = len(extracted_text)
+    CHUNK_SIZE = 60_000  # 60K chars per chunk
+    num_chunks = max(1, math.ceil(total_len / CHUNK_SIZE))
+    
+    text_chunks = [extracted_text[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE] for i in range(num_chunks)]
+    print(f"Single PDF size: {len(buffer)} bytes (~{total_len} chars) -> dynamically split into {len(text_chunks)} parallel chunks (0% text lost).")
 
     update_job_progress(job_id, 60, "AI is structuring notes in parallel...", state="Formatting")
 
@@ -527,7 +602,8 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
                     print(f"[Storage Cleanup Error] {del_err}")
             raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
     else:
-        response_text = "\n\n---\n\n".join(valid_results)
+        formatted_results = [format_json_val_to_markdown(r).strip() for r in valid_results if r]
+        response_text = "\n\n---\n\n".join([r for r in formatted_results if len(r) > 10])
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=pdf.filename)
@@ -620,17 +696,11 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
             "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
         }
 
-    MAX_CHUNKS = 8
-    MAX_CHUNK_LENGTH = 60_000 
-    raw_chunks = [extracted_text[i : i + MAX_CHUNK_LENGTH]
-                  for i in range(0, len(extracted_text), MAX_CHUNK_LENGTH)]
-
-    if len(raw_chunks) > MAX_CHUNKS:
-        step = len(raw_chunks) / MAX_CHUNKS
-        text_chunks = [raw_chunks[int(i * step)] for i in range(MAX_CHUNKS)]
-        print(f"DOCX has {len(raw_chunks)} chunks — sampling {MAX_CHUNKS} evenly.")
-    else:
-        text_chunks = raw_chunks
+    # Fully Dynamic Adaptive Chunking for DOCX (handles 2MB to 100MB files with 0% text loss)
+    CHUNK_SIZE = 60_000  # 60K chars per chunk
+    num_chunks = max(1, math.ceil(len(extracted_text) / CHUNK_SIZE))
+    text_chunks = [extracted_text[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE] for i in range(num_chunks)]
+    print(f"DOCX size: {len(buffer)} bytes (~{len(extracted_text)} chars) -> dynamically split into {len(text_chunks)} parallel chunks (0% text lost).")
 
     update_job_progress(job_id, 60, "AI is structuring notes in parallel...", state="Formatting")
 
@@ -665,7 +735,8 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
                     print(f"[Storage Cleanup Error] {del_err}")
             raise HTTPException(status_code=500, detail="AI generation failed for all sections. The document may be empty or corrupted.")
     else:
-        response_text = "\n\n---\n\n".join(valid_results)
+        formatted_results = [format_json_val_to_markdown(r).strip() for r in valid_results if r]
+        response_text = "\n\n---\n\n".join([r for r in formatted_results if len(r) > 10])
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
     complete_note_extraction(note_id, response_text, title=document.filename)
@@ -692,7 +763,7 @@ async def extract_ocr(req: OCRRequest):
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 
-    prompt = "Extract and meticulously format the handwritten notes inside this document explicitly into clean markdown. Maintain its academic tone entirely. Ignore crossed-out text. Utilize structural headers and bullet points where logically derived from the handwriting structure."
+    prompt = HANDWRITTEN_NOTES_EXTRACTION_PROMPT
 
     extracted_text = ""
 
@@ -863,30 +934,7 @@ async def process_newspaper(req: NewspaperRequest):
     synthesis_payload = filtered_text
 
     # 5. Pillar 3 & Stage 2: Deep Synthesis with Native responseSchema
-    prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract between 9 and 12 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 9 topics, and do not return more than 12 topics.
-
-CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
-For EVERY extracted topic/block, write an EXTREMELY DETAILED, EXHAUSTIVE, ACADEMIC UPSC MASTER MENTOR ANALYSIS of ~3,500 TO 4,000 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
-
-You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
-
-### Context & Deep Background (750-900 words)
-Provide a comprehensive multi-paragraph explanation of the news event, key ministries/departments involved, international/national triggers, and detailed contextual background.
-
-### Key Technical Highlights & Data Points (900-1100 words)
-Provide 15 to 20 exhaustive, data-rich bullet points detailing facts, key metrics, government allocations, and core mechanisms. Bold key terms at the start of every bullet point (e.g. * **Operational Scope & Jurisdiction**: ...).
-
-### Constitutional, Legal & Policy Framework (800-950 words)
-Detailed multi-paragraph legal and historical breakdown covering specific Articles of the Indian Constitution, Acts of Parliament, Supreme Court judgments (with landmark case names), and committee recommendations (e.g. Sarkaria, Punchhi, 2nd ARC).
-
-### Comparative & Analytical Breakdown (500-600 words)
-Exhaustive analytical comparison discussing socio-economic impacts, administrative bottlenecks, policy trade-offs, and global best practices.
-
-### UPSC Exam Relevance & Key Takeaways (550-650 words)
-Exhaustive exam breakdown mapping the topic to GS Paper I/II/III/IV, listing 10 specific Prelims MCQ angles, and 10 high-yield Mains answer writing arguments with keywords.
-
-Write with maximum analytical detail, depth, and academic rigor."""
+    prompt = get_current_affairs_prompt(req.provider)
 
     result_text = ""
     parsed_results = []
@@ -1091,18 +1139,7 @@ async def run_subject_segregation(truncated_text: str, pdf_title: str) -> list:
     allowed_core_str = ", ".join(CORE_SUBJECTS)
     allowed_opt_str = ", ".join(OPTIONAL_SUBJECTS)
 
-    system_instruction = f"""You are a high-efficiency UPSC Subject Classifier and Note Summarizer.
-Your task is to take the extracted PDF document text and segregate ALL its key concepts into individual subject notes strictly matching the allowed Notes Tracker subjects.
-
-ALLOWED CORE SUBJECTS: {allowed_core_str}
-ALLOWED OPTIONAL SUBJECTS: {allowed_opt_str}
-
-RULES:
-1. ONLY produce subject notes for subjects actually present in the document.
-2. Subject field MUST strictly match one of the allowed subjects listed above. Do not invent new subject names.
-3. For each subject, provide a clean descriptive title, rich comprehensive Markdown notes (with headers, bullet points, and key terms in bold), and relevant tags (e.g. ["polity", "constitution"]).
-4. "categoryType" MUST be one of "core", "optional", or "other" depending on which list the subject belongs to.
-5. Do NOT output fluff or redundant filler. Focus on high-yield exam facts, concepts, and analytical points."""
+    system_instruction = get_pdf_segregation_prompt(allowed_core_str, allowed_opt_str)
 
     prompt = f"{system_instruction}\n\nDOCUMENT TITLE: {pdf_title}\n\nDOCUMENT TEXT:\n{truncated_text}"
 

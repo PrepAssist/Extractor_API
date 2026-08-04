@@ -24,12 +24,12 @@ class Settings(BaseSettings):
 
     RAG_INDEX: str = "prepassist"
     RAG_DIMENSION: int = 768
-    RAG_EMBEDDING_MODEL: str = "text-embedding-004"
+    RAG_EMBEDDING_MODEL: str = "text-embedding-large-exp-03-07"
     RAG_NAMESPACE: str = "demo"
 
     XRAY_INDEX: str = "reference-materials"
     XRAY_DIMENSION: int = 3072
-    XRAY_EMBEDDING_MODEL: str = "text-embedding-004"
+    XRAY_EMBEDDING_MODEL: str = "text-embedding-large-exp-03-07"
     XRAY_NAMESPACE: str = ""
 
     CLOUD_VAULT_INDEX: str = "cloud-vault"
