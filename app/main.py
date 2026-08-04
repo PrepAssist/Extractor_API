@@ -13,13 +13,51 @@ app = FastAPI(
 from fastapi.middleware.cors import CORSMiddleware
 from app.api import upload, ask, chat, evaluate, extract, quiz, xray
 
+origins = [
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "http://localhost:8000",
+    "http://localhost:8081",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:3001",
+    "http://127.0.0.1:8000",
+    "https://prepassist.in",
+    "https://www.prepassist.in",
+    "https://prepassist-website.web.app",
+    "https://prepassist-website.firebaseapp.com",
+    "https://prepassist-v2.web.app",
+    "https://prepassist-v2.firebaseapp.com",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:3001", "http://localhost:8081", "*"],
-    allow_credentials=False,
+    allow_origins=origins,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|.*\.prepassist\.in|.*\.web\.app|.*\.firebaseapp\.com)(:\d+)?",
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from fastapi.responses import JSONResponse
+from fastapi import Request
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    import traceback
+    error_msg = f"Unhandled Exception in {request.url.path}: {str(exc)}"
+    print(f"[GLOBAL 500 ERROR] {error_msg}")
+    traceback.print_exc()
+    origin = request.headers.get("origin", "*")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": error_msg},
+        headers={
+            "Access-Control-Allow-Origin": origin if origin else "*",
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Methods": "*",
+            "Access-Control-Allow-Headers": "*",
+        }
+    )
 
 # Define Routers
 from app.api import extract_advanced
