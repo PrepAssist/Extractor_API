@@ -45,7 +45,8 @@ async def upload_file(
             raise HTTPException(status_code=400, detail="File exceeds 100MB limit.")
 
         file_id = str(uuid.uuid4())
-        extension = Path(file.filename).suffix
+        safe_filename = file.filename or "uploaded_file.pdf"
+        extension = Path(safe_filename).suffix or ".pdf"
         filename = f"{file_id}{extension}"
         filepath = UPLOAD_DIR / filename
 

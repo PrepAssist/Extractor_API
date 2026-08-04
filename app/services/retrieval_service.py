@@ -50,7 +50,11 @@ class RetrievalService:
                     filter=filter_dict if filter_dict else None,
                     namespace=settings.XRAY_NAMESPACE
                 )
-                matches = search_results.get("matches", [])
+                matches = getattr(search_results, "matches", None)
+                if matches is None and isinstance(search_results, dict):
+                    matches = search_results.get("matches", [])
+                elif matches is None:
+                    matches = []
                 
                 # FALLBACK: If a filtered search yielded 0 results, fall back to searching all documents
                 if not matches and filter_dict:
@@ -61,7 +65,13 @@ class RetrievalService:
                         include_metadata=True,
                         namespace=settings.XRAY_NAMESPACE
                     )
-                    matches = fallback_results.get("matches", [])
+                    fb_matches = getattr(fallback_results, "matches", None)
+                    if fb_matches is None and isinstance(fallback_results, dict):
+                        matches = fallback_results.get("matches", [])
+                    elif fb_matches is not None:
+                        matches = fb_matches
+                    else:
+                        matches = []
 
                 duration = (time.perf_counter() - t0) * 1000
 

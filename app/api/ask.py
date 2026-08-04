@@ -25,4 +25,4 @@ async def ask_ai(body: Question):
         namespace="default"
     )
 
-    return result.dict()
+    return result.model_dump() if hasattr(result, "model_dump") else result.dict()

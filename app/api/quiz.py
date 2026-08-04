@@ -71,7 +71,20 @@ def parse_quiz_json(raw_text: str) -> List[Dict[str, Any]]:
                     formatted_q["correctOptionId"] = formatted_q["correctOptionId"][0]
                     
                 if isinstance(formatted_q["correctOptionId"], str) and len(formatted_q["correctOptionId"]) > 1 and len(formatted_q["options"]) > 0:
-                    formatted_q["correctOptionId"] = formatted_q["options"][0]["id"]
+                    matched = False
+                    for opt in formatted_q["options"]:
+                        if opt["id"] == formatted_q["correctOptionId"] or opt["text"].lower().strip() == formatted_q["correctOptionId"].lower().strip():
+                            formatted_q["correctOptionId"] = opt["id"]
+                            matched = True
+                            break
+                    if not matched:
+                        # Extract any single letter (a-d) if present in raw string e.g. "Option C" -> "c"
+                        import re as _re
+                        match_letter = _re.search(r'\b([a-d])\b', formatted_q["correctOptionId"], _re.IGNORECASE)
+                        if match_letter:
+                            formatted_q["correctOptionId"] = match_letter.group(1).lower()
+                        else:
+                            formatted_q["correctOptionId"] = formatted_q["options"][0]["id"]
                     
                 chunk_questions.append(formatted_q)
         return chunk_questions

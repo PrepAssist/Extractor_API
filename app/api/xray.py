@@ -67,7 +67,8 @@ async def xray_process_file(
                 print(f"[XRAY CACHE READ ERROR] {c_err}")
 
         # Save file to temp location
-        suffix = os.path.splitext(file.filename)[1]
+        safe_filename = file.filename or "file.pdf"
+        suffix = os.path.splitext(safe_filename)[1]
         if not suffix and file.content_type:
             suffix = mimetypes.guess_extension(file.content_type) or ""
             

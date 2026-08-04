@@ -1,7 +1,6 @@
 print(">>> STARTING PREPASSIST EXTRACTOR API SERVER <<<", flush=True)
 
 from fastapi import FastAPI
-from app.api import upload, ask, chat
 import app.agents.startup
 from dotenv import load_dotenv
 
@@ -32,8 +31,9 @@ app.include_router(evaluate.router, prefix="/api")
 app.include_router(extract_advanced.router, prefix="/api")
 from app.api import iap
 app.include_router(iap.router, prefix="/api")
-from app.api import url_scraper
+from app.api import url_scraper, rag
 app.include_router(url_scraper.router, prefix="/api")
+app.include_router(rag.router, prefix="/api")
 app.include_router(quiz.router, prefix="/quiz")
 app.include_router(xray.router, prefix="/xray")
 
