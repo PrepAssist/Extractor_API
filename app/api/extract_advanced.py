@@ -949,7 +949,7 @@ async def process_newspaper(req: NewspaperRequest):
     filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=120000)
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+    openrouter_key = getattr(settings, "OPENROUTER_API_KEY", None) or os.environ.get("OPENROUTER_API_KEY")
     
     if not api_key and not openrouter_key:
         raise HTTPException(status_code=500, detail="Both Google API and OpenRouter API keys are missing.")
@@ -990,19 +990,16 @@ async def process_newspaper(req: NewspaperRequest):
                 parsed = json.loads(result_text)
             except Exception as json_err:
                 print(f"[JSON Parse Warning] Direct JSON decode failed: {json_err}. Repairing via json_repair...")
-                if _HAS_JSON_REPAIR:
-                    parsed = _json_repair.loads(result_text)
-                else:
-                    raise json_err
+                import json_repair
+                parsed = json_repair.loads(result_text)
 
             if isinstance(parsed, dict) and "results" in parsed:
                 parsed_results = parsed["results"]
             elif isinstance(parsed, list):
                 parsed_results = parsed
 
-            # If Gemini succeeded but generated fewer than 9 blocks, force fallback to OpenRouter
-            if not isinstance(parsed_results, list) or len(parsed_results) < 9:
-                raise ValueError(f"Gemini returned only {len(parsed_results) if parsed_results else 0} blocks, below minimum target of 9.")
+            if not isinstance(parsed_results, list) or len(parsed_results) == 0:
+                raise ValueError("Gemini returned empty or invalid results array.")
     except Exception as gError:
         print(f"Gemini Processing Failed: {gError}. Initiating OpenRouter Fallback...")
         if not openrouter_key:
