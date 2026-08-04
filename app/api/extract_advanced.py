@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import math
 import httpx
 import base64
 import fitz  # PyMuPDF
@@ -168,11 +169,16 @@ def get_pdf_hash(buffer: bytes) -> str:
 
 def extract_raw_text(buffer: bytes) -> str:
     doc = fitz.open(stream=buffer, filetype="pdf")
-    text = ""
-    for page in doc:
-        text += page.get_text("text")
+    text_parts = []
+    for i, page in enumerate(doc):
+        try:
+            t = page.get_text("text")
+            if t:
+                text_parts.append(t)
+        except Exception as page_err:
+            print(f"[PyMuPDF Page {i+1} Extract Warning] {page_err}")
     doc.close()
-    return text
+    return "\n\n".join(text_parts)
 
 async def get_pdf_cache(buffer: bytes, cache_type: str):
     # Caching disabled by tech lead order
@@ -352,12 +358,15 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
                 update_job_progress(job_id, 0, "No readable text found in PDF.", state="Failed")
                 raise HTTPException(status_code=400, detail="No readable text found. Ensure the PDF is not purely scanned images without OCR.")
             
-            await set_pdf_cache(buffer, 'raw_text', extracted_text)
+            try:
+                await set_pdf_cache(buffer, 'raw_text', extracted_text)
+            except Exception as c_err:
+                print(f"[RAW TEXT CACHE WRITE ERROR] {c_err}")
         except HTTPException:
             raise
         except Exception as e:
             update_job_progress(job_id, 0, f"Text extraction failed: {str(e)}", state="Failed")
-            raise HTTPException(status_code=500, detail=f"PDF extraction failed: {str(e)}")
+            raise HTTPException(status_code=400, detail=f"PDF text extraction failed: {str(e)}")
 
     # Fully Dynamic Adaptive Chunking Algorithm (handles 2MB to 100MB PDFs with 0% text loss)
     total_len = len(extracted_text)
@@ -376,22 +385,36 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             }
         }
 
-    # Process all chunks in parallel and update progress dynamically as they finish.
     completed_chunks = 0
     total_chunks = len(text_chunks)
 
+    # Bounded concurrency semaphore (max 5 parallel chunks) to prevent Gemini/OpenRouter rate limits
+    sem = asyncio.Semaphore(5)
+
     async def process_chunk_with_progress(chunk, index, api_key, allowed_subjects_str):
         nonlocal completed_chunks
-        res = await process_chunk(chunk, index, api_key, allowed_subjects_str)
-        completed_chunks += 1
-        pct = 15 + int((completed_chunks / total_chunks) * 75)
-        update_job_progress(job_id, pct, f"Processing subject categories... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
-        print(f"  Split PDF Chunk {completed_chunks}/{total_chunks} done → {pct}%")
-        return res
+        async with sem:
+            try:
+                res = await process_chunk(chunk, index, api_key, allowed_subjects_str)
+            except Exception as chunk_err:
+                print(f"Chunk {index + 1} exception caught safely: {chunk_err}")
+                res = {}
+            completed_chunks += 1
+            pct = 15 + int((completed_chunks / total_chunks) * 75)
+            update_job_progress(job_id, pct, f"Processing subject categories... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
+            print(f"  Split PDF Chunk {completed_chunks}/{total_chunks} done → {pct}%")
+            return res
 
-    print(f"Processing {total_chunks} chunks in parallel with dynamic progress tracking...")
+    print(f"Processing {total_chunks} chunks with bounded concurrency (5 max) and dynamic progress tracking...")
     tasks = [process_chunk_with_progress(chunk, i, api_key, allowed_subjects) for i, chunk in enumerate(text_chunks)]
-    results = await asyncio.gather(*tasks)
+    raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+    
+    results = []
+    for r in raw_results:
+        if isinstance(r, Exception):
+            print(f"Gather returned exception: {r}")
+        elif isinstance(r, dict):
+            results.append(r)
 
     # Matrix Merging
     raw_merged = {}
@@ -425,10 +448,13 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             merged_chunks = {"General Studies": extracted_text[:100_000]}
         else:
             update_job_progress(job_id, 0, "AI could not extract subject categories from this document.", state="Failed")
-            raise HTTPException(status_code=500, detail="AI failed to extract any relevant subject categories from the document.")
+            raise HTTPException(status_code=400, detail="AI failed to extract any relevant subject categories from the document.")
 
     update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
-    await set_pdf_cache(buffer, 'ai_split', merged_chunks)
+    try:
+        await set_pdf_cache(buffer, 'ai_split', merged_chunks)
+    except Exception as cache_err:
+        print(f"[PDF-SPLIT CACHE WRITE ERROR] {cache_err}")
     return {"chunks": merged_chunks}
 
 
