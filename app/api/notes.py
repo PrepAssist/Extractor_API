@@ -12,6 +12,7 @@ from firebase_admin import firestore
 from app.auth.dependencies import get_current_user
 from app.api.vectorize import process_vectorize_note
 from app.constants.prompts import get_notes_merge_prompt
+from app.retrieval.langchain_notes import langchain_notes_merge_pipeline, langchain_notes_generation_pipeline
 
 router = APIRouter(prefix="/notes", tags=["Notes"])
 
@@ -353,54 +354,44 @@ class MergeUpdatesRequest(BaseModel):
     existingContent: str
     updates: List[Dict[str, Any]]
 
+class GenerateNotesRequest(BaseModel):
+    topic: str
+    subject: Optional[str] = None
+    top_k: Optional[int] = 5
+
 @router.post("/merge-updates")
 async def merge_updates(req: MergeUpdatesRequest):
     try:
-        import os
-        import httpx
         import markdown
-        import re
 
         if not req.existingContent or not req.updates:
             raise HTTPException(status_code=400, detail="Missing required notes or updates array.")
 
-        api_key = os.environ.get("OPENROUTER_API_KEY")
-        if not api_key:
-            raise Exception("Missing OpenRouter API Key natively.")
-
-        updates_string = "\n\n".join(
-            [f"Update {i+1} ({u.get('date', 'Recent')} - {u.get('source', 'News')}): {u.get('title', '')}\n{u.get('excerpt', u.get('content', ''))}" 
-             for i, u in enumerate(req.updates)]
+        merged_markdown = await langchain_notes_merge_pipeline.execute(
+            existing_content=req.existingContent,
+            updates=req.updates
         )
 
-        prompt = get_notes_merge_prompt(req.existingContent, updates_string)
-
-        async with httpx.AsyncClient() as client:
-            res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json"
-            }, json={
-                "model": "openai/gpt-4o-mini",
-                "max_tokens": 3500,
-                "temperature": 0.3,
-                "messages": [{"role": "user", "content": prompt}]
-            }, timeout=60.0)
-
-            if res.status_code != 200:
-                raise Exception(f"OpenRouter processing API failed gracefully. HTTP {res.status_code}")
-
-            ai_data = res.json()
-            merged_markdown = ai_data.get("choices", [{}])[0].get("message", {}).get("content", "")
-
-            # Auto-strip accidental nested markdown wrappings explicitly
-            merged_markdown = re.sub(r'^```[a-z]*\s*', '', merged_markdown, flags=re.IGNORECASE)
-            merged_markdown = re.sub(r'```$', '', merged_markdown).strip()
-
-            # Convert markdown -> HTML natively so it is always stored as consistent HTML in Firebase
-            merged_text_html = markdown.markdown(merged_markdown, extensions=['extra', 'nl2br'])
-
-            return {"mergedText": merged_text_html}
+        merged_text_html = markdown.markdown(merged_markdown, extensions=['extra', 'nl2br'])
+        return {"mergedText": merged_text_html}
 
     except Exception as e:
-        print("AI Target Merge Pipeline Crash:", e)
+        print("LangChain Notes Merge Pipeline Crash:", e)
         raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/generate")
+async def generate_notes(req: GenerateNotesRequest):
+    try:
+        if not req.topic or not req.topic.strip():
+            raise HTTPException(status_code=400, detail="Topic parameter is required.")
+
+        res = await langchain_notes_generation_pipeline.execute(
+            topic=req.topic.strip(),
+            subject=req.subject,
+            top_k=req.top_k or 5
+        )
+        return res
+    except Exception as e:
+        print("LangChain Notes Generation Error:", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
