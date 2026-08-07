@@ -6,7 +6,7 @@ from datetime import datetime
 from app.config.settings import settings
 
 async def generate_upsc_identity(text: str) -> list[float]:
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+    api_key = settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
     if not api_key:
         raise Exception("Missing Native Google API Credentials.")
     

@@ -11,12 +11,15 @@ def get_firebase_app():
         return _app
     
     try:
+        import os
         # Try explicit service account JSON from env var first
         if settings.FIREBASE_SERVICE_ACCOUNT_JSON:
             cert_dict = json.loads(settings.FIREBASE_SERVICE_ACCOUNT_JSON)
             cred = credentials.Certificate(cert_dict)
-        elif settings.GOOGLE_APPLICATION_CREDENTIALS and settings.GOOGLE_APPLICATION_CREDENTIALS != "./firebase-service-account.json":
+        elif settings.GOOGLE_APPLICATION_CREDENTIALS and os.path.exists(settings.GOOGLE_APPLICATION_CREDENTIALS):
             cred = credentials.Certificate(settings.GOOGLE_APPLICATION_CREDENTIALS)
+        elif os.path.exists("firebase-service-account.json"):
+            cred = credentials.Certificate("firebase-service-account.json")
         else:
             # On Cloud Run: use Application Default Credentials (automatic, no JSON needed)
             import google.auth

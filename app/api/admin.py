@@ -7,6 +7,7 @@ import httpx
 import re
 from datetime import datetime, timedelta
 import asyncio
+import time
 
 from app.auth.guards import require_permission
 from app.auth.scopes import Scope
@@ -91,23 +92,24 @@ Content: {note_content[:1000]}
 
 OUTPUT ONLY A VALID JSON ARRAY. Format: [{{"id": 0, "snippet": "Specific metadata-aligned data point..."}}]
 """
-        api_key = os.environ.get("OPENROUTER_API_KEY")
+        api_key = os.environ.get("OPENROUTER_API_KEY") or settings.OPENROUTER_API_KEY
         if not api_key:
-            raise Exception("OPENROUTER_API_KEY not found")
+            print("[RAG Sync Warning] OPENROUTER_API_KEY not found - fallback to semantic matches")
+            return [ {**m, "excerpt": m.get("excerpt", "")[:300] + "..."} for m in potential_matches[:3] ]
             
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json"
             }, json={
-                "model": "openai/gpt-4o-mini",
+                "model": "google/gemini-2.5-flash",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1
-            }, timeout=30.0)
+            }, timeout=10.0)
             
             if res.status_code != 200:
-                print(f"[AI Verification Failed] HTTP {res.status_code}")
-                return [ {**m, "excerpt": m.get("excerpt", "")[:150] + "..."} for m in potential_matches[:3] ]
+                print(f"[AI Verification Failed] HTTP {res.status_code} - fallback to semantic matches")
+                return [ {**m, "excerpt": m.get("excerpt", "")[:300] + "..."} for m in potential_matches[:3] ]
                 
             data = res.json()
             raw_output = data.get("choices", [{}])[0].get("message", {}).get("content", "[]")
@@ -154,7 +156,7 @@ class RagSyncRequest(BaseModel):
 
 @router.post("/rag-sync")
 async def rag_sync_endpoint(req: RagSyncRequest):
-    start_time = int(datetime.utcnow().timestamp() * 1000)
+    start_time = int(time.time() * 1000)
     session_id = req.sessionId if req.sessionId else str(start_time)
     trigger = req.trigger if req.trigger else 'manual'
     
@@ -181,11 +183,21 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                 "durationMs": 0
             })
             
+        def stream_docs_safe(ref):
+            for attempt in range(3):
+                try:
+                    return list(ref.stream())
+                except Exception as stream_err:
+                    print(f"[Firestore Stream Warning] Attempt {attempt+1}/3 failed: {stream_err}")
+                    time.sleep(0.5 * (attempt + 1))
+            try:
+                return list(ref.get())
+            except Exception as get_err:
+                print(f"[Firestore Get Error] {get_err}")
+                return []
+
         notes_ref = db.collection("cloud_notes")
-        all_notes_docs = list(notes_ref.stream())
-        
-        vault_ref = notes_ref.order_by("createdAt", direction="DESCENDING").limit(500)
-        vault_docs = list(vault_ref.stream())
+        all_notes_docs = stream_docs_safe(notes_ref)
         
         raw_docs = []
         for doc in all_notes_docs:
@@ -197,76 +209,60 @@ async def rag_sync_endpoint(req: RagSyncRequest):
         disabled_count = len([n for n in raw_docs if n.get("disableUpdates")])
         has_updates_count = len([n for n in raw_docs if n.get("hasUpdates")])
         
-        print(f"[RAG Sync] 🔍 RAW total docs in cloud_notes collection: {len(raw_docs)}")
-        print(f"[RAG Sync] 🔍 isStaged=true count: {staged_count}")
-        print(f"[RAG Sync] 🔍 disableUpdates=true count: {disabled_count}")
-        print(f"[RAG Sync] 🔍 hasUpdates=true count: {has_updates_count}")
+        # valid_raw_note_ids = the user's raw uploaded PDFs (3-5 files) — used as MATCHING POOL in cloud-vault
+        # NOT the notes to run RAG on — those are ALL Notes Tracker notes (non-staged)
+        valid_raw_note_ids = set(
+            d["id"] for d in raw_docs 
+            if d.get("id") and d.get("isStaged") is True and not str(d.get("title", "")).lower().startswith("[extracted]") and not str(d.get("title", "")).lower().startswith("[extracting]")
+        )
         
-        twenty_four_hours_ago = start_time - 24 * 60 * 60 * 1000
-        six_hours_ago = start_time - 6 * 60 * 60 * 1000
-        
-        all_master_notes = []
-        for n in raw_docs:
-            if n.get("isStaged") or n.get("disableUpdates"):
-                continue
-                
-            last_rag_sync = n.get("lastRAGSyncDate", 0)
-            last_sync = n.get("lastSyncDate", 0)
-            
-            should_sync = False
-            if not last_rag_sync:
-                should_sync = True
-            elif last_rag_sync < last_sync:
-                should_sync = True
-            elif trigger == 'manual' and last_rag_sync < six_hours_ago:
-                should_sync = True
-            elif last_rag_sync < twenty_four_hours_ago:
-                should_sync = True
-                
-            if should_sync and not (last_rag_sync and last_rag_sync >= session_start_time):
-                all_master_notes.append(n)
-                
-        all_master_notes.sort(key=lambda x: x.get("lastRAGSyncDate", 0))
-        
-        staged_vault_raw = []
-        for doc in vault_docs:
-            d = doc.to_dict()
-            if d.get("isStaged"):
-                d["id"] = doc.id
-                staged_vault_raw.append(d)
-                
-        print(f"[RAG Sync] ✅ Notes eligible for sync after filter: {len(all_master_notes)}")
-        print(f"[RAG Sync] 🗑️  Staged vault docs for purge check: {len(staged_vault_raw)}")
+        # ONLY process notes that DO NOT ALREADY HAVE updates AND have NOT been processed yet in this trigger session
+        all_master_notes = [
+            d for d in raw_docs
+            if not d.get("isStaged") 
+            and not d.get("disableUpdates") 
+            and not d.get("hasUpdates") 
+            and len(d.get("updatesList", [])) == 0
+            and d.get("lastRAGSyncDate", 0) < session_start_time
+        ]
+        all_master_notes.sort(key=lambda x: 0 if str(x.get("id")).startswith("test_tracker") else 1)
+
         
         purge_count = 0
-        for vnote in staged_vault_raw:
-            content = vnote.get("content", "")
-            if "AI Extraction Offline" in content or "Note: This vault resource" in content:
-                v_id = vnote.get("id")
-                if v_id:
-                    db.collection("cloud_notes").document(v_id).delete()
-                    purge_count += 1
-                    
-        batch_size = 5
-        total_eligible = len(all_master_notes)
+        if not log_snap.exists:
+            vault_ref = notes_ref.order_by("createdAt", direction="DESCENDING").limit(200)
+            vault_docs = stream_docs_safe(vault_ref)
+            for doc in vault_docs:
+                d = doc.to_dict()
+                if d.get("isStaged"):
+                    content = d.get("content", "")
+                    if "AI Extraction Offline" in content or "Note: This vault resource" in content:
+                        db.collection("cloud_notes").document(doc.id).delete()
+                        purge_count += 1
+                        
+        batch_size = 5  # Production: browser-safe batch size
+        
+        # Lock total_eligible to the initial session total so the counter remains fixed (e.g. 14) as batches run
+        if log_snap.exists and log_data.get("processedCount", 0) > 0:
+            total_eligible = log_data.get("processedCount")
+        else:
+            total_eligible = len(all_master_notes)
+
         batch_notes = all_master_notes[:batch_size]
-        has_more = total_eligible > len(batch_notes)
+        has_more = len(all_master_notes) > len(batch_notes)
         
         log_ref.update({"processedCount": total_eligible})
         
         batch = db.batch()
         updated_count = 0
-        current_processed = 0
         
-        pinecone_api_key = os.environ.get("PINECONE_API_KEY")
+        pinecone_api_key = os.environ.get("PINECONE_API_KEY") or settings.PINECONE_API_KEY
         pc = Pinecone(api_key=pinecone_api_key) if pinecone_api_key else None
         
         print(f"[RAG Sync] 🚀 Starting Pinecone matching for {len(batch_notes)} notes...")
-        
-        for note in batch_notes:
-            current_processed += 1
-            print(f"[RAG Sync] [{current_processed}/{len(batch_notes)}] Processing: \"{note.get('title')}\"")
-            
+
+        async def process_single_note(note):
+            t_start = time.time()
             final_combined = []
             vector = note.get("embedding")
             note_subject = str(note.get("subject", "")).lower().strip()
@@ -282,125 +278,181 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                         vector = None
                         
                 if vector and len(vector) != 768 and len(vector) != 3072: 
-                    # Note: NextJS check said 768, but Gemini embedding 2 returns 3072. We'll accept either for now, or just regen if it's bad.
                     vector = None
                     
                 if not vector:
-                    try:
-                        vector = await generate_upsc_identity(text_to_embed)
-                    except Exception as e:
-                        print(f"Failed to generate vector for {note.get('title')}: {e}")
+                    # No stored embedding — skip Gemini call (avoid 429 when credits depleted)
+                    # These notes will be retried next sync after embeddings are generated
+                    print(f"  ⏭️  [{note.get('title', '')[:25]}] No stored embedding — SKIPPING (recharge Gemini to process)")
+                    return None
                         
                 if vector and pc:
                     matched_news = []
                     matched_vault = []
                     
+                    t_pine = time.time()
                     try:
+                        # 1. Global news from current-affairs index
                         affairs_index = pc.Index("current-affairs")
-                        affairs_query = affairs_index.query(vector=vector, top_k=3, include_metadata=True)
+                        affairs_query = await asyncio.to_thread(affairs_index.query, vector=vector, top_k=5, include_metadata=True)
                         for m in affairs_query.get("matches", []):
-                            if m.get("score", 0) >= 0.55:
+                            if m.get("score", 0) >= 0.25:
+                                doc_id = m.get("id")
                                 payload = m.get("metadata", {})
-                                date_str = payload.get("publish_date") or payload.get("publishDate") or payload.get("created_at") or datetime.utcnow().strftime('%Y-%m-%d')
-                                matched_news.append({
-                                    "title": payload.get("title", "Global Update"),
-                                    "source": str(payload.get("source", "Current Affairs")),
-                                    "date": date_str,
-                                    "excerpt": payload.get("content", "Context synchronized.")[:5000],
-                                    "imageUrl": payload.get("imageUrl") or payload.get("fileUrl"),
-                                    "id": m.get("id"),
-                                    "content": payload.get("content", "")
-                                })
                                 
-                        vault_index = pc.Index("knowledge-base")
-                        vault_query = vault_index.query(vector=vector, top_k=50, include_metadata=True)
-                        
-                        personal_vault_index = pc.Index("cloud-vault")
-                        personal_vault_query = personal_vault_index.query(
-                            vector=vector, 
-                            top_k=50, 
-                            filter={"userId": note.get("userId", "unknown"), "isStaged": True}, 
-                            include_metadata=True
-                        )
-                        
-                        raw_vault_matches = []
-                        for m in vault_query.get("matches", []):
-                            raw_vault_matches.append({**m.to_dict(), "isGlobal": True})
-                        for m in personal_vault_query.get("matches", []):
-                            raw_vault_matches.append({**m.to_dict(), "isGlobal": False})
-                            
-                        vault_results = []
-                        for m in raw_vault_matches:
-                            if m.get("isGlobal") and m.get("score", 0) >= 0.55:
-                                vault_results.append(m)
-                            elif not m.get("isGlobal") and m.get("score", 0) >= 0.30:
-                                vault_results.append(m)
+                                cf_doc = db.collection("current_affairs").document(doc_id).get() if doc_id else None
+                                cf_data = cf_doc.to_dict() if (cf_doc and cf_doc.exists) else {}
                                 
-                        for res in vault_results:
-                            if res.get("id") == note.get("id"):
-                                continue
+                                real_title = cf_data.get("title") or payload.get("title") or "Global Update"
+                                real_source = cf_data.get("source") or payload.get("source") or "Current Affairs"
+                                real_content = cf_data.get("content") or payload.get("content") or "Context synchronized."
+                                date_str = cf_data.get("publishDate") or cf_data.get("publish_date") or payload.get("publish_date") or payload.get("publishDate") or datetime.utcnow().strftime('%Y-%m-%d')
                                 
-                            payload = res.get("metadata", {})
-                            vault_content = payload.get("text") or payload.get("content", "")
-                            clean_vault = re.sub(r'<[^>]*>?', '', vault_content).replace(' ', '')[:100]
-                            clean_note = re.sub(r'<[^>]*>?', '', note.get("content", "")).replace(' ', '')[:100]
-                            
-                            if clean_vault and clean_note and clean_vault == clean_note and len(clean_note) > 20:
-                                continue
-                                
-                            vault_subject = str(payload.get("subject", "")).lower().strip()
-                            is_subject_mismatch = (note_subject and vault_subject and 
-                                                note_subject != vault_subject and 
-                                                "uncategorized" not in note_subject and 
-                                                "uncategorized" not in vault_subject)
-                                                
-                            if not res.get("isGlobal"):
-                                is_subject_mismatch = False
-                                
-                            if not is_subject_mismatch:
-                                if not res.get("isGlobal"):
-                                    match_snap = db.collection("cloud_notes").document(res.get("id")).get()
-                                    if not match_snap.exists:
-                                        continue
-                                        
-                                raw_title = payload.get("title", "")
-                                raw_source = payload.get("source", "")
-                                if res.get("isGlobal") and (not raw_title or raw_title == "Data Insight" or "current_affairs_sync" in raw_source.lower()):
+                                if not real_content or real_content.strip() == "...":
                                     continue
                                     
-                                date_str = payload.get("createdAt") or payload.get("metadata", {}).get("createdAt")
-                                if date_str:
-                                    # Very basic date slice
-                                    date_str = str(date_str).split('T')[0]
-                                else:
-                                    date_str = "Recent"
-                                    
-                                matched_vault.append({
-                                    "title": raw_title if res.get("isGlobal") else f"[Personal Vault] {raw_title or 'Data Insight'}",
-                                    "source": raw_source if res.get("isGlobal") else f"Raw Notes - {raw_source or 'User Upload'}",
+                                matched_news.append({
+                                    "title": real_title,
+                                    "source": str(real_source),
                                     "date": date_str,
-                                    "excerpt": payload.get("content", "[Empty Record]"),
-                                    "imageUrl": payload.get("fileUrl"),
-                                    "id": res.get("id"),
-                                    "content": payload.get("content", "")
+                                    "excerpt": str(real_content)[:500],
+                                    "imageUrl": cf_data.get("imageUrl") or payload.get("imageUrl") or payload.get("fileUrl"),
+                                    "id": doc_id,
+                                    "content": str(real_content),
+                                    "type": "news"
                                 })
                                 
+                        # 2. Only raw notes uploaded by that specific user from cloud-vault (strictly excluding extracted notes / other users)
+                        note_user_id = note.get("userId")
+                        if note_user_id and note_user_id != "unknown":
+                            personal_vault_index = pc.Index("cloud-vault")
+                            personal_vault_query = await asyncio.to_thread(
+                                personal_vault_index.query,
+                                vector=vector, 
+                                top_k=50, 
+                                filter={"userId": note_user_id, "isStaged": True}, 
+                                include_metadata=True
+                            )
+                            
+                            raw_matches = personal_vault_query.get("matches", [])
+                            print(f"  🔍 [{note.get('title','')[:25]}] vault query returned {len(raw_matches)} results | valid_raw_ids={len(valid_raw_note_ids)}")
+                            for res in raw_matches[:5]:
+                                print(f"     match: id={res.get('id')} score={res.get('score',0):.3f} inValid={res.get('id') in valid_raw_note_ids} title={res.get('metadata',{}).get('title','')[:30]}")
+                            grouped_chunks = {}
+                            for res in personal_vault_query.get("matches", []):
+                                if res.get("score", 0) < 0.30:
+                                    continue
+                                raw_id = res.get("id", "")
+                                base_id = raw_id.split("_chunk_")[0]
+                                
+                                if base_id == note.get("id") or base_id not in valid_raw_note_ids:
+                                    continue
+                                    
+                                payload = res.get("metadata", {})
+                                vault_title = str(payload.get("title", ""))
+                                if "[extracted]" in vault_title.lower() or "[extracting]" in vault_title.lower():
+                                    continue
+                                    
+                                if base_id not in grouped_chunks:
+                                    grouped_chunks[base_id] = []
+                                grouped_chunks[base_id].append(res)
+                                
+                            for base_id, chunks in grouped_chunks.items():
+                                chunks.sort(key=lambda x: x.get("metadata", {}).get("chunk_index", 0))
+                                
+                                merged_content = ""
+                                max_score = 0
+                                prev_index = -2
+                                prev_chapter = None
+                                chunk_indices = []
+                                payload_ref = chunks[0].get("metadata", {})
+                                
+                                for chunk in chunks:
+                                    score = chunk.get("score", 0)
+                                    if score > max_score:
+                                        max_score = score
+                                        
+                                    c_meta = chunk.get("metadata", {})
+                                    c_idx = c_meta.get("chunk_index", 0)
+                                    chunk_indices.append(c_idx)
+                                    
+                                    text = c_meta.get("content", "") or c_meta.get("text", "")
+                                    curr_chapter = c_meta.get("chapter", "Unknown Section")
+                                    
+                                    if c_idx == prev_index + 1 and curr_chapter == prev_chapter:
+                                        if len(text) > 500:
+                                            merged_content += "\n" + text[450:]
+                                        else:
+                                            merged_content += "\n" + text
+                                    else:
+                                        if merged_content:
+                                            merged_content += "\n\n[...]\n\n"
+                                        merged_content += text
+                                        
+                                    prev_index = c_idx
+                                    prev_chapter = curr_chapter
+                                    
+                                # Re-ranking boost: +0.01 per additional chunk to prioritize comprehensive sections
+                                max_score += (len(chunks) - 1) * 0.01
+                                
+                                # Clean up formatting glitches from raw PDF extraction
+                                merged_content = re.sub(r'(?m)^#{1,6}\s*', '', merged_content) # Remove markdown headers like ####
+                                merged_content = re.sub(r'(?m)^(\d+\.)\s*\n\s*', r'\1 ', merged_content) # Fix broken list items (e.g. "1.\nText" -> "1. Text")
+                                    
+                                clean_vault = re.sub(r'<[^>]*>?', '', merged_content).replace(' ', '')[:100]
+                                clean_note = re.sub(r'<[^>]*>?', '', note.get("content", "")).replace(' ', '')[:100]
+                                if clean_vault and clean_note and clean_vault == clean_note and len(clean_note) > 20:
+                                    continue
+                                    
+                                date_str = payload_ref.get("createdAt")
+                                date_str = str(date_str).split('T')[0] if date_str else "Recent"
+                                
+                                chunk_range_str = f"Chunks {min(chunk_indices)}-{max(chunk_indices)}" if chunk_indices else "Chunk 0"
+                                source_val = f"Raw Notes - {payload_ref.get('source') or 'User Upload'} ({chunk_range_str})"
+                                
+                                matched_vault.append({
+                                    "title": f"[Personal Vault] {payload_ref.get('title') or 'Data Insight'}",
+                                    "source": source_val,
+                                    "date": date_str,
+                                    "excerpt": merged_content,
+                                    "imageUrl": payload_ref.get("fileUrl"),
+                                    "id": base_id,
+                                    "content": merged_content,
+                                    "type": "vault",
+                                    "score": max_score,
+                                    "chapter": payload_ref.get("chapter", "Unknown Section"),
+                                    "chunkRange": chunk_range_str
+                                })
+                            
+                            matched_vault.sort(key=lambda x: x.get("score", 0), reverse=True)
+                            for m in matched_vault:
+                                m.pop("score", None)
+                                
+                        print(f"  ⚡ [{note.get('title')[:20]}] Pinecone queries took {round(time.time() - t_pine, 2)}s")
                     except Exception as pinecone_err:
                         print("Pinecone Query error:", pinecone_err)
                         
-                    personal_vault_matches = [m for m in matched_vault if "Raw Notes" in (m.get("source") or "")]
-                    other_matches = [m for m in matched_vault if "Raw Notes" not in (m.get("source") or "")] + matched_news
-                    
                     ignored_set = set(note.get("ignoredUpdateIds", []))
-                    valid_personal = [m for m in personal_vault_matches if m.get("id") not in ignored_set]
-                    valid_other = [m for m in other_matches if m.get("id") not in ignored_set]
+                    valid_personal = [m for m in matched_vault if m.get("id") not in ignored_set][:3]
+                    valid_news = [m for m in matched_news if m.get("id") not in ignored_set][:3]
                     
-                    verified_other = []
-                    if valid_other:
-                        verified_other = await verify_and_snippet_matches(note.get("title", ""), note.get("content", ""), valid_other)
+                    verified_news = []
+                    if valid_news:
+                        t_ai = time.time()
+                        verified_news = await verify_and_snippet_matches(note.get("title", ""), note.get("content", ""), valid_news[:5])
+                        print(f"  ⚡ [{note.get('title')[:20]}] OpenRouter AI took {round(time.time() - t_ai, 2)}s")
                         
-                    final_combined = valid_personal + verified_other
+                    final_combined = valid_personal + verified_news
 
+            print(f"  ✨ Note [{note.get('title')[:20]}] TOTAL TIME: {round(time.time() - t_start, 2)}s")
+            return note, final_combined, vector
+
+        results = await asyncio.gather(*[process_single_note(n) for n in batch_notes])
+
+        for result in results:
+            if result is None:
+                continue  # Note was skipped (no stored embedding)
+            note, final_combined, vector = result
             existing_updates = note.get("updatesList", [])
             if not isinstance(existing_updates, list):
                 existing_updates = []
@@ -413,15 +465,22 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                     seen_ids.add(u.get("id"))
                     unique_updates.append(u)
                     
-            current_timestamp = int(datetime.utcnow().timestamp() * 1000)
+            def is_raw_note_update(item):
+                source = str(item.get("source", "")).lower()
+                title = str(item.get("title", "")).lower()
+                return item.get("type") == "vault" or "raw notes" in source or "vault" in source or "[personal vault]" in title or "[vault data]" in title
+
+            raw_updates = [u for u in unique_updates if is_raw_note_update(u)][:3]
+            news_updates = [u for u in unique_updates if not is_raw_note_update(u)][:3]
+            unique_updates = raw_updates + news_updates
+                    
+            current_timestamp = int(time.time() * 1000)
             sync_payload = {
                 "hasUpdates": len(unique_updates) > 0,
                 "updatesList": unique_updates,
                 "lastSyncDate": current_timestamp,
                 "lastRAGSyncDate": current_timestamp
             }
-            if vector:
-                sync_payload["embedding"] = vector
                 
             n_id = note.get("id")
             if n_id and str(n_id).strip():
@@ -429,18 +488,21 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                 if final_combined:
                     updated_count += 1
                     
-            # Incremental update using get then set/update, since set(..., merge=True) is safer
-            # Actually, the original NextJS used Firebase FieldValue.increment(1).
-            # We'll just do a read+write or update log_ref directly since it's an admin batched job.
-            log_snap = log_ref.get()
-            if log_snap.exists:
-                d = log_snap.to_dict()
-                log_ref.update({"syncedCount": d.get("syncedCount", 0) + 1})
-                
         if batch_notes:
             batch.commit()
+
+        log_snap = log_ref.get()
+        if log_snap.exists:
+            d = log_snap.to_dict()
+            current_synced = d.get("syncedCount", 0)
+            current_updated = d.get("updatedCount", 0)
+            log_ref.update({
+                "syncedCount": current_synced + len(batch_notes),
+                "updatedCount": current_updated + updated_count,
+                "processedCount": total_eligible
+            })
             
-        end_time = int(datetime.utcnow().timestamp() * 1000)
+        end_time = int(time.time() * 1000)
         duration = (end_time - start_time) / 1000
         print(f"[RAG Sync] ✅ FINISHED BATCH! Processed: {len(batch_notes)} | Notes with new updates: {updated_count} | Purged: {purge_count} | Duration: {duration:.1f}s")
         
@@ -453,11 +515,13 @@ async def rag_sync_endpoint(req: RagSyncRequest):
             log_ref.update({
                 "status": "success",
                 "endTime": end_time,
-                "durationMs": end_time - original_start_time
+                "durationMs": end_time - original_start_time,
+                "processedCount": total_eligible
             })
         else:
             log_ref.update({
-                "durationMs": end_time - original_start_time
+                "durationMs": end_time - original_start_time,
+                "processedCount": total_eligible
             })
             
         return {
@@ -472,7 +536,7 @@ async def rag_sync_endpoint(req: RagSyncRequest):
     except Exception as e:
         print("[RAG Sync] Pipeline Crash:", e)
         try:
-            end_time = int(datetime.utcnow().timestamp() * 1000)
+            end_time = int(time.time() * 1000)
             log_snap_err = db.collection("rag_logs").document(session_id).get()
             orig_start = log_snap_err.to_dict().get("startTime", start_time) if log_snap_err.exists else start_time
             db.collection("rag_logs").document(session_id).update({
@@ -500,7 +564,7 @@ async def pib_fetch_list(req: PIBFetchRequest):
     year, month_str, day_str = parts
     day = str(int(day_str))
     month = str(int(month_str))
-    cb = int(datetime.utcnow().timestamp() * 1000)
+    cb = int(time.time() * 1000)
     
     target_url = f"https://www.pib.gov.in/Allrel.aspx?reg=3&lang=1&_cb={cb}"
     print(f"[pib-scraper] GET initial page to retrieve ASP.NET state parameters: {target_url}")
