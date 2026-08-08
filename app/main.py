@@ -27,6 +27,7 @@ origins = [
     "https://prepassist-website.firebaseapp.com",
     "https://prepassist-v2.web.app",
     "https://prepassist-v2.firebaseapp.com",
+    "https://dashboard.prepassist.in",
 ]
 
 app.add_middleware(
