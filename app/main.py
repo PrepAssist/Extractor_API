@@ -10,34 +10,8 @@ app = FastAPI(
     title="PrepAssist Extractor",
     version="1.0.0"
 )
-from fastapi.middleware.cors import CORSMiddleware
+
 from app.api import upload, ask, chat, evaluate, extract, quiz, xray
-
-origins = [
-    "http://localhost:3000",
-    "http://localhost:3001",
-    "http://localhost:8000",
-    "http://localhost:8081",
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:3001",
-    "http://127.0.0.1:8000",
-    "https://prepassist.in",
-    "https://www.prepassist.in",
-    "https://prepassist-website.web.app",
-    "https://prepassist-website.firebaseapp.com",
-    "https://prepassist-v2.web.app",
-    "https://prepassist-v2.firebaseapp.com",
-    "https://dashboard.prepassist.in",
-]
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|.*\.prepassist\.in|.*\.web\.app|.*\.firebaseapp\.com)(:\d+)?",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 from fastapi.responses import JSONResponse
 from fastapi import Request
@@ -110,3 +84,31 @@ from app.tenancy.middleware import tenancy_middleware
 app.middleware("http")(request_timer)
 app.middleware("http")(tenancy_middleware)
 app.middleware("http")(auth_middleware)
+
+from fastapi.middleware.cors import CORSMiddleware
+
+origins = [
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "http://localhost:8000",
+    "http://localhost:8081",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:3001",
+    "http://127.0.0.1:8000",
+    "https://prepassist.in",
+    "https://www.prepassist.in",
+    "https://prepassist-website.web.app",
+    "https://prepassist-website.firebaseapp.com",
+    "https://prepassist-v2.web.app",
+    "https://prepassist-v2.firebaseapp.com",
+    "https://dashboard.prepassist.in",
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|.*\.prepassist\.in|.*\.web\.app|.*\.firebaseapp\.com)(:\d+)?",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
