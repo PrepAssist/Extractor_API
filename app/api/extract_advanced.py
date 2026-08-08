@@ -979,7 +979,7 @@ async def process_newspaper(req: NewspaperRequest):
                     max_output_tokens=65536
                 )
             ),
-            timeout=270.0
+            timeout=540.0
         )
         result_text = response.text.strip() if response.text else ""
         if result_text:
@@ -1015,11 +1015,11 @@ FORMATTING RULE: You MUST use proper Markdown spacing for readability! Use `\n\n
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 
-### Context & Deep Background (200-250 words)
-### Key Technical Highlights & Data Points (250-300 words)
-### Constitutional, Legal & Policy Framework (250-300 words)
-### Comparative & Analytical Breakdown (150-180 words)
-### UPSC Exam Relevance & Key Takeaways (150-180 words)
+### Context & Deep Background
+### Key Technical Highlights & Data Points
+### Constitutional, Legal & Policy Framework
+### Comparative & Analytical Breakdown
+### UPSC Exam Relevance & Key Takeaways
 
 Write with maximum analytical detail, depth, and academic rigor."""
 
@@ -1037,7 +1037,7 @@ Write with maximum analytical detail, depth, and academic rigor."""
                             {"role": "user", "content": f"{or_prompt}\n\nTEXT:\n{synthesis_payload}"}
                         ]
                     },
-                    timeout=270.0
+                    timeout=540.0
                 )
                 or_resp.raise_for_status()
                 or_data = or_resp.json()
