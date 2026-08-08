@@ -89,7 +89,9 @@ def get_current_affairs_prompt(provider: str) -> str:
 Extract between 9 and 12 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 9 topics, and do not return more than 12 topics.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
-For EVERY extracted topic/block, write an EXTREMELY DETAILED, EXHAUSTIVE, ACADEMIC UPSC MASTER MENTOR ANALYSIS of ~3,500 TO 4,000 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
+For EVERY extracted topic/block, write an EXTREMELY DETAILED, EXHAUSTIVE, ACADEMIC UPSC MASTER MENTOR ANALYSIS of ~600 TO 800 WORDS. Expand each section thoroughly with academic depth, historical context, constitutional provisions, data metrics, and comprehensive exam relevance.
+
+FORMATTING RULE: You MUST use proper Markdown spacing for readability! Use `\n\n` to create new paragraphs, and `##` or `###` for subheadings. Do NOT output a single wall of text!
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 

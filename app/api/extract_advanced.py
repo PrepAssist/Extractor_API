@@ -976,7 +976,7 @@ async def process_newspaper(req: NewspaperRequest):
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
                     response_schema=RAW_UPSC_SCHEMA_DICT,
-                    max_output_tokens=65536
+                    max_output_tokens=8192
                 )
             ),
             timeout=270.0
@@ -1009,7 +1009,9 @@ async def process_newspaper(req: NewspaperRequest):
 Extract EXACTLY 9 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 9 articles.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
-For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~1,000 TO 1,200 WORDS.
+For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~600 TO 800 WORDS.
+
+FORMATTING RULE: You MUST use proper Markdown spacing for readability! Use `\n\n` to create new paragraphs, and `##` or `###` for subheadings. Do NOT output a single wall of text!
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 

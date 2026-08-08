@@ -1,36 +1,20 @@
 import os
-from google import genai
-from google.genai import types
+import asyncio
+import google.generativeai as genai
 
-api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-client = genai.Client(api_key=api_key)
-
-try:
-    response = client.models.generate_content(
-        model='gemini-3.5-flash-lite',
-        contents="Hello",
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json"
+async def main():
+    api_key = os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    genai.configure(api_key=api_key)
+    model = genai.GenerativeModel('gemini-1.5-flash')
+    try:
+        response = await model.generate_content_async(
+            "Hello",
+            generation_config=genai.types.GenerationConfig(
+                max_output_tokens=65536
+            )
         )
-    )
-    print("Evaluate logic works")
-except Exception as e:
-    print(f"Evaluate error: {e}")
+        print("Success:", response.text)
+    except Exception as e:
+        print("Error:", str(e))
 
-try:
-    response = client.models.generate_content(
-        model='gemini-3.5-flash-lite',
-        contents="Hello",
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            safety_settings=[
-                types.SafetySetting(
-                    category="HARM_CATEGORY_HATE_SPEECH",
-                    threshold="BLOCK_NONE",
-                )
-            ]
-        )
-    )
-    print("Quiz logic works")
-except Exception as e:
-    print(f"Quiz error: {e}")
+asyncio.run(main())
