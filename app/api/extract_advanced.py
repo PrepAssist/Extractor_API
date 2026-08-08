@@ -1015,11 +1015,11 @@ FORMATTING RULE: You MUST use proper Markdown spacing for readability! Use `\n\n
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 
-### Context & Deep Background
-### Key Technical Highlights & Data Points
-### Constitutional, Legal & Policy Framework
-### Comparative & Analytical Breakdown
-### UPSC Exam Relevance & Key Takeaways
+### Context & Deep Background (150-200 words)
+### Key Technical Highlights & Data Points (200-250 words)
+### Constitutional, Legal & Policy Framework (150-200 words)
+### Comparative & Analytical Breakdown (100-150 words)
+### UPSC Exam Relevance & Key Takeaways (100-150 words)
 
 Write with maximum analytical detail, depth, and academic rigor."""
 
