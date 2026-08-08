@@ -976,7 +976,7 @@ async def process_newspaper(req: NewspaperRequest):
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
                     response_schema=RAW_UPSC_SCHEMA_DICT,
-                    max_output_tokens=8192
+                    max_output_tokens=65536
                 )
             ),
             timeout=270.0
