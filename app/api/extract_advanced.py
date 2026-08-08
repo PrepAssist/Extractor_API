@@ -872,6 +872,8 @@ RAW_UPSC_SCHEMA_DICT = {
     'properties': {
         'results': {
             'type': 'array',
+            'minItems': 9,
+            'maxItems': 12,
             'items': {
                 'type': 'object',
                 'properties': {
