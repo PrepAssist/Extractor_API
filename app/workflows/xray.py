@@ -65,7 +65,7 @@ CRITICAL QUALITY & FORMATTING RULES:
 2. "history": Write 3-4 detailed sentences tracing historical evolution, background, key committee recommendations, or historical comparisons relevant to this topic.
 3. "current_affairs": Write 3-4 detailed sentences providing contemporary events, news developments, government schemes, or recent metrics over the past 12-24 months.
 4. "references": List 2-3 specific standard UPSC reference books, reports, or commissions (e.g. Laxmikanth, NCERT Class XI Indian Economic Development, Economic Survey, ARC Reports).
-5. "prelims_practice": Generate EXACTLY 5 challenging, high-quality UPSC Prelims MCQs based on or related to this sentence topic. Format as a JSON array of 5 objects: [{"question": "Question text...", "options": {"a": "Option A", "b": "Option B", "c": "Option C", "d": "Option D"}, "answer": "a", "explanation": "Detailed explanation..."}, ...]
+5. "prelims_practice": Generate EXACTLY 5 challenging, high-quality UPSC Prelims MCQs based on or related to this sentence topic. Format as a JSON array of 5 objects, each having keys: question, options (an object with keys a, b, c, d), answer, and explanation.
 
 Generate a JSON object containing these keys:
 1. "deep_dive"
