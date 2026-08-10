@@ -1,4 +1,5 @@
 import time
+import os
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
@@ -357,6 +358,8 @@ class MergeUpdatesRequest(BaseModel):
 class GenerateNotesRequest(BaseModel):
     topic: str
     subject: Optional[str] = None
+    userId: Optional[str] = None
+    user_id: Optional[str] = None
     top_k: Optional[int] = 5
 
 @router.post("/merge-updates")
@@ -385,13 +388,58 @@ async def generate_notes(req: GenerateNotesRequest):
         if not req.topic or not req.topic.strip():
             raise HTTPException(status_code=400, detail="Topic parameter is required.")
 
+        target_user_id = req.user_id or req.userId
         res = await langchain_notes_generation_pipeline.execute(
             topic=req.topic.strip(),
             subject=req.subject,
+            user_id=target_user_id,
             top_k=req.top_k or 5
         )
         return res
     except Exception as e:
         print("LangChain Notes Generation Error:", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+class SeedNotesRequest(BaseModel):
+    content: Optional[str] = None
+    text: Optional[str] = None
+    source: Optional[str] = "Manual User Input Natively"
+    sourceName: Optional[str] = None
+
+@router.post("/seed")
+async def seed_notes(req: SeedNotesRequest):
+    try:
+        raw_text = req.content or req.text or ""
+        if not raw_text.strip():
+            raise HTTPException(status_code=400, detail="No content payload provided.")
+
+        from app.api.vectorize import generate_upsc_identity
+        from pinecone import Pinecone
+        from app.config.settings import settings
+
+        vector = await generate_upsc_identity(raw_text[:5000])
+
+        pinecone_api_key = os.environ.get("PINECONE_API_KEY") or settings.PINECONE_API_KEY
+        if not pinecone_api_key:
+            raise HTTPException(status_code=500, detail="PINECONE_API_KEY missing.")
+
+        pc = Pinecone(api_key=pinecone_api_key)
+        index = pc.Index(settings.CLOUD_VAULT_INDEX)
+
+        record_id = str(uuid.uuid4())
+        index.upsert(vectors=[{
+            "id": record_id,
+            "values": vector,
+            "metadata": {
+                "content": raw_text[:2000],
+                "source": req.source or req.sourceName or "Direct RAG Inject",
+                "timestamp": datetime.utcnow().isoformat(),
+                "type": "knowledge_base"
+            }
+        }])
+
+        return {"success": True, "message": "Fact securely vectorized and stored in Pinecone Vault."}
+    except Exception as e:
+        print("Vector Seeding Error:", e)
         raise HTTPException(status_code=500, detail=str(e))
 
