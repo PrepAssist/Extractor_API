@@ -101,13 +101,13 @@ class LangChainNotesGenerationPipeline:
             formatted.append(f"#### Source {i+1}: {title}\n{text}")
         return "\n\n---\n\n".join(formatted)
 
-    async def execute(self, topic: str, subject: Optional[str] = None, top_k: int = 5) -> Dict[str, Any]:
-        # 1. Vector Search via Pinecone
+    async def execute(self, topic: str, subject: Optional[str] = None, user_id: Optional[str] = None, top_k: int = 5) -> Dict[str, Any]:
+        # 1. Vector Search via Pinecone (strictly user-isolated)
         context_str = ""
         matches = []
         try:
             query_vector = await generate_upsc_identity(topic)
-            matches = retrieval_service.search(query_vector, top_k=top_k, subject=subject)
+            matches = retrieval_service.search(query_vector, top_k=top_k, subject=subject, user_id=user_id)
             context_str = self.format_docs(matches)
         except Exception as e:
             print(f"[LangChain Notes Gen] Context extraction warning: {e}")

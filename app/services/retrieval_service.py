@@ -16,7 +16,7 @@ class RetrievalService:
                 self.index = self.pc.Index(settings.XRAY_INDEX)
         return self.index
 
-    def search(self, vector: List[float], top_k: int = 20, subject: Optional[str] = None) -> List[Dict[str, Any]]:
+    def search(self, vector: List[float], top_k: int = 20, subject: Optional[str] = None, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Queries the configured Pinecone index using the provided vector.
         Returns a list of match dictionaries (including metadata and score).
@@ -36,6 +36,8 @@ class RetrievalService:
         filter_dict = {}
         if subject:
             filter_dict["subject"] = subject.lower()
+        if user_id:
+            filter_dict["userId"] = user_id
 
         t0 = time.perf_counter()
         max_attempts = 3
@@ -56,8 +58,8 @@ class RetrievalService:
                 elif matches is None:
                     matches = []
                 
-                # FALLBACK: If a filtered search yielded 0 results, fall back to searching all documents
-                if not matches and filter_dict:
+                # FALLBACK: If subject-only search yielded 0 results, fall back to searching all docs (never leak cross-user)
+                if not matches and filter_dict and not user_id:
                     print(f"[PINECONE RETRIEVAL] Filter {filter_dict} yielded 0 matches. Falling back to unfiltered query.")
                     fallback_results = index.query(
                         vector=vector,
