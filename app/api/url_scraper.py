@@ -64,7 +64,7 @@ SOURCE TEXT:
             }, timeout=120.0)
             
             if resp.status_code != 200:
-                 raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
+                 raise HTTPException(status_code=500, detail=f"OpenRouter Error ({resp.status_code}): {resp.text[:500]}")
                  
             response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
         
@@ -102,7 +102,7 @@ SOURCE TEXT:
     async with httpx.AsyncClient(timeout=120.0) as http_client:
         run_resp = await http_client.post(apify_url, json=payload)
         if run_resp.status_code != 201 and run_resp.status_code != 200:
-             raise HTTPException(status_code=500, detail=f"Apify scraper failed: {run_resp.text}")
+             raise HTTPException(status_code=500, detail=f"Apify scraper failed ({run_resp.status_code}): {run_resp.text[:500]}")
              
         items = run_resp.json()
         
@@ -132,7 +132,7 @@ SOURCE TEXT:
         }, timeout=120.0)
         
         if resp.status_code != 200:
-             raise HTTPException(status_code=500, detail=f"OpenRouter Error: {resp.text}")
+             raise HTTPException(status_code=500, detail=f"OpenRouter Error ({resp.status_code}): {resp.text[:500]}")
              
         response_text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
     
