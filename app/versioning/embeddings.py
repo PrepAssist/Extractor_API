@@ -1,1 +1,1 @@
-EMBEDDING_VERSION = "text-embedding-004"
+EMBEDDING_VERSION = "models/gemini-embedding-2"

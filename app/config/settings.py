@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     RAG_INDEX: str = "prepassist"
     RAG_DIMENSION: int = 768
-    RAG_EMBEDDING_MODEL: str = "text-embedding-large-exp-03-07"
+    RAG_EMBEDDING_MODEL: str = "models/gemini-embedding-2"
     RAG_NAMESPACE: str = "demo"
 
     XRAY_INDEX: str = "reference-materials"
