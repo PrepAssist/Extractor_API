@@ -388,8 +388,8 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     completed_chunks = 0
     total_chunks = len(text_chunks)
 
-    # Bounded concurrency semaphore (max 5 parallel chunks) to prevent Gemini/OpenRouter rate limits
-    sem = asyncio.Semaphore(5)
+    # Bounded concurrency semaphore (max 40 parallel chunks) to utilize paid API tier
+    sem = asyncio.Semaphore(40)
 
     async def process_chunk_with_progress(chunk, index, api_key, allowed_subjects_str):
         nonlocal completed_chunks
