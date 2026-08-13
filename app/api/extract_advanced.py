@@ -181,12 +181,30 @@ def extract_raw_text(buffer: bytes) -> str:
     return "\n\n".join(text_parts)
 
 async def get_pdf_cache(buffer: bytes, cache_type: str):
-    # Caching disabled by tech lead order
+    if not db:
+        return None
+    try:
+        file_hash = get_pdf_hash(buffer)
+        doc_snap = await asyncio.to_thread(lambda: db.collection("pdf_cache").document(file_hash).get())
+        if doc_snap.exists:
+            data = doc_snap.to_dict()
+            return data.get(cache_type)
+    except Exception as e:
+        print(f"[Cache Read Error] {e}")
     return None
 
 async def set_pdf_cache(buffer: bytes, cache_type: str, payload: dict | str):
-    # Caching disabled by tech lead order
-    pass
+    if not db:
+        return
+    try:
+        file_hash = get_pdf_hash(buffer)
+        doc_ref = db.collection("pdf_cache").document(file_hash)
+        await asyncio.to_thread(lambda: doc_ref.set({
+            cache_type: payload,
+            "hash": file_hash
+        }, merge=True))
+    except Exception as e:
+        print(f"[Cache Write Error] {e}")
 
 
 try:

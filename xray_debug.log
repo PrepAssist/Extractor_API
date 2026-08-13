@@ -592,3 +592,90 @@ and modified them to suit India's unique socio-economic and geographical conditi
 1. Government of India Act, 1935 (The Structural Blueprint)
 Almost 75% of the Constitution rs derrved from here
 Federal Scheme: Distribution of powers 
+Error in process-file: OCR engine failed to extract text from the image.
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 80, in xray_process_file
+    extracted_data = extract_file(temp_path, skip_ingestion=True)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/extract.py", line 22, in extract_file
+    return extract_image(file_path)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/parsers/image.py", line 54, in extract_image
+    raise ValueError("OCR engine failed to extract text from the image.")
+ValueError: OCR engine failed to extract text from the image.
+
+Executing XRAY for sentence: Introduction Quote to use Dr BR Ambedkar (subject: None)
+Error: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 20, in xray_query
+    result = await xray_workflow.execute(req.sentence)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/workflows/xray.py", line 68, in execute
+    5. "prelims_practice": Generate EXACTLY 5 challenging, high-quality UPSC Prelims MCQs based on or related to this sentence topic. Format as a JSON array of 5 objects: [{"question": "Question text...", "options": {"a": "Option A", "b": "Option B", "c": "Option C", "d": "Option D"}, "answer": "a", "explanation": "Detailed explanation..."}, ...]
+                                                                                                                                                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+
+Executing XRAY for sentence: Introduction Quote to use Dr BR Ambedkar (subject: None)
+Error: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 20, in xray_query
+    result = await xray_workflow.execute(req.sentence)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/workflows/xray.py", line 68, in execute
+    5. "prelims_practice": Generate EXACTLY 5 challenging, high-quality UPSC Prelims MCQs based on or related to this sentence topic. Format as a JSON array of 5 objects: [{"question": "Question text...", "options": {"a": "Option A", "b": "Option B", "c": "Option C", "d": "Option D"}, "answer": "a", "explanation": "Detailed explanation..."}, ...]
+                                                                                                                                                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+
+Executing XRAY for sentence: Introduction Quote to use Dr BR Ambedkar (subject: None)
+Error: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 20, in xray_query
+    result = await xray_workflow.execute(req.sentence)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/workflows/xray.py", line 68, in execute
+    5. "prelims_practice": Generate EXACTLY 5 challenging, high-quality UPSC Prelims MCQs based on or related to this sentence topic. Format as a JSON array of 5 objects: [{{"question": "Question text...", "options": {{"a": "Option A", "b": "Option B", "c": "Option C", "d": "Option D"}}, "answer": "a", "explanation": "Detailed explanation..."}}, ...]
+                                                                                                                                                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+
+Executing XRAY for sentence: Introduction Quote to use Dr BR Ambedkar (subject: None)
+Error: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 20, in xray_query
+    result = await xray_workflow.execute(req.sentence)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/workflows/xray.py", line 68, in execute
+    5. "prelims_practice": Generate EXACTLY 5 challenging, high-quality UPSC Prelims MCQs based on or related to this sentence topic. Format as a JSON array of 5 objects, each having keys: question, options (an object with keys a, b, c, d), answer, and explanation.
+                                                                                                                                                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: Invalid format specifier ' "Option A", "b": "Option B", "c": "Option C", "d": "Option D"' for object of type 'str'
+
+Executing XRAY for sentence: Introduction Quote to use Dr BR Ambedkar (subject: None)
+Error: [400] Vector dimension 768 does not match the dimension of the index 3072
+Traceback (most recent call last):
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/api/xray.py", line 20, in xray_query
+    result = await xray_workflow.execute(req.sentence)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/workflows/xray.py", line 28, in execute
+    raw_matches = retrieval_service.search(vector, top_k=20, subject=subject)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/services/retrieval_service.py", line 96, in search
+    raise last_error
+  File "/Users/praneeth/Desktop/prepassist/Extractor/app/services/retrieval_service.py", line 46, in search
+    search_results = index.query(
+        vector=vector,
+    ...<3 lines>...
+        namespace=settings.XRAY_NAMESPACE
+    )
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/_legacy/async_req.py", line 95, in wrapper
+    return canonical(*args, **kwargs)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/index/__init__.py", line 660, in query
+    response = self._http.post("/query", timeout=timeout, json=body)
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/_internal/http_client.py", line 583, in post
+    _raise_for_status(response)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "/Users/praneeth/Desktop/prepassist/Extractor/venv/lib/python3.14/site-packages/pinecone/_internal/http_client.py", line 425, in _raise_for_status
+    raise ApiError(
+    ...<7 lines>...
+    )
+pinecone.errors.exceptions.ApiError: [400] Vector dimension 768 does not match the dimension of the index 3072
+
+Executing XRAY for sentence: Introduction Quote to use Dr BR Ambedkar (subject: None)
+Executing XRAY for sentence: Introduction Quote to use Dr. B.R. Ambedkar famously stated that the Constitution of India has been framed after ransacking all the known Cons... (subject: None)
+Executing XRAY for sentence: Introduction Quote to use Dr. B.R. Ambedkar famously stated that the Constitution of India has been framed after ransacking all the known Cons... (subject: None)
+Executing XRAY for sentence: Introduction Quote to use Dr. B.R. Ambedkar famously stated that the Constitution of India has been framed after ransacking all the known Cons... (subject: None)
