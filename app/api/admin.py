@@ -15,6 +15,7 @@ from app.workflows.ingest_worker import process_xray_ingest_job
 from app.firebase.firestore import db
 from pinecone import Pinecone
 from app.api.vectorize import generate_upsc_identity
+from app.config import settings
 
 router = APIRouter(tags=["admin"])
 
@@ -620,21 +621,45 @@ async def pib_fetch_list(req: PIBFetchRequest):
             raise HTTPException(status_code=500, detail="PIB server rejected ASP.NET POST inputs (Page not available error).")
             
         releases = []
-        for min_match in re.finditer(r"<h3 class=['\"]font104['\"]>([\s\S]*?)</h3>([\s\S]*?)</ul>", post_html, re.IGNORECASE):
-            ministry_name = re.sub(r'<[^>]*>', '', min_match.group(1))
+        seen_prids = set()
+
+        ministry_blocks = re.split(r"<h3\b[^>]*>", post_html, flags=re.IGNORECASE)
+        for i in range(1, len(ministry_blocks)):
+            block = ministry_blocks[i]
+            h3_end_pos = block.find('</h3>')
+            if h3_end_pos == -1:
+                continue
+
+            ministry_name = re.sub(r'<[^>]*>', '', block[:h3_end_pos])
             ministry_name = re.sub(r'\s+', ' ', ministry_name).strip()
-            block_content = min_match.group(2)
-            
-            for link_match in re.finditer(r"<a\s+[^>]*href=['\"]/PressReleasePage\.aspx\?PRID=(\d+)['\"][^>]*>([\s\S]*?)</a>", block_content, re.IGNORECASE):
+            rest_of_block = block[h3_end_pos + 5:]
+
+            for link_match in re.finditer(r"<a\s+[^>]*href=['\"]/(?:PressReleasePage|PressReleaseDetail)\.aspx\?PRID=(\d+)['\"][^>]*>([\s\S]*?)</a>", rest_of_block, re.IGNORECASE):
                 prid = link_match.group(1)
-                title = re.sub(r'<[^>]*>', '', link_match.group(2))
-                title = re.sub(r'\s+', ' ', title).strip()
-                releases.append({
-                    "prid": prid,
-                    "title": title,
-                    "ministry": ministry_name,
-                    "selected": False
-                })
+                if prid not in seen_prids:
+                    seen_prids.add(prid)
+                    title = re.sub(r'<[^>]*>', '', link_match.group(2))
+                    title = re.sub(r'\s+', ' ', title).strip()
+                    releases.append({
+                        "prid": prid,
+                        "title": title,
+                        "ministry": ministry_name or 'General',
+                        "selected": False
+                    })
+
+        if len(releases) == 0:
+            for link_match in re.finditer(r"<a\s+[^>]*href=['\"][^'\"]*PRID=(\d+)[^'\"]*['\"][^>]*>([\s\S]*?)</a>", post_html, re.IGNORECASE):
+                prid = link_match.group(1)
+                if prid not in seen_prids:
+                    seen_prids.add(prid)
+                    title = re.sub(r'<[^>]*>', '', link_match.group(2))
+                    title = re.sub(r'\s+', ' ', title).strip()
+                    releases.append({
+                        "prid": prid,
+                        "title": title,
+                        "ministry": 'General / PIB Release',
+                        "selected": False
+                    })
                 
         print(f"[pib-scraper] Successfully fetched {len(releases)} releases for {req.date}")
         
@@ -684,7 +709,7 @@ class PIBProcessRequest(BaseModel):
 
 async def fetch_release_text(prid: str) -> str:
     url = f"https://www.pib.gov.in/PressReleasePage.aspx?PRID={prid}"
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(follow_redirects=True) as client:
         res = await client.get(url, headers={
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }, timeout=30.0)
@@ -836,7 +861,7 @@ PIB RELEASE CONTENT:
                     from pinecone import Pinecone
                     pc = Pinecone(api_key=pinecone_api_key)
                     index = pc.Index('current-affairs')
-                    index.upsert(records=[{
+                    index.upsert(vectors=[{
                         "id": doc_ref.id,
                         "values": vector,
                         "metadata": {
@@ -852,6 +877,8 @@ PIB RELEASE CONTENT:
             processed.append({"prid": prid, "title": u_title})
             
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             print(f"[pib-scraper] Error processing PRID {prid}: {e}")
             errors.append({"prid": prid, "title": original_title, "error": str(e)})
             

@@ -1,11 +1,12 @@
 from firebase_admin import auth
+from app.firebase.admin import get_firebase_app
 
 
 def verify_token(id_token: str):
     """
     Verify Firebase ID Token.
     """
-
+    get_firebase_app()
     return auth.verify_id_token(id_token)
 
 
@@ -13,7 +14,7 @@ def get_user(uid: str):
     """
     Get Firebase User.
     """
-
+    get_firebase_app()
     return auth.get_user(uid)
 
 

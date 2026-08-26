@@ -519,3 +519,73 @@ async def classify_subjects(req: ClassifySubjectsRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+
+@router.post("/extract-keywords")
+async def extract_upsc_keywords_api(
+    payload: Dict[str, Any] = Body(...)
+):
+    """
+    Extracts canonical UPSC keywords from question texts, explanations, or study content chunks.
+    """
+    text = payload.get("text", "")
+    subject = payload.get("subject", "")
+    if not text:
+        return {"keywords": []}
+
+    prompt = f"""You are a specialized UPSC Civil Services examiner and syllabus ontology expert.
+Extract STRICTLY 7 high-yield, specific UPSC syllabus keywords/concepts from the following text (no fewer, no more).
+Context/Subject Hint: {subject or 'General UPSC'}
+
+RULES:
+1. Extract standard UPSC terms (e.g., 'Mughal Empire', 'Mansabdari System', 'Fiscal Deficit', 'Constitutional Morality', 'Basic Structure', 'Green Hydrogen', 'PVTG', 'Plate Tectonics').
+2. Keep keywords concise (1-4 words each), in Title Case.
+3. Only extract concepts strictly relevant to the UPSC syllabus.
+
+TEXT:
+{text[:4000]}
+
+OUTPUT FORMAT:
+Return ONLY a valid JSON array of strings, e.g. ["Mughal Empire", "Mansabdari System"]
+NO MARKDOWN BACKTICKS."""
+
+    try:
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if api_key:
+            client = genai.Client(api_key=api_key)
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config=genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.2
+                )
+            )
+            raw = response.text or "[]"
+            return {"keywords": json.loads(raw)}
+    except Exception as gemini_err:
+        print("Gemini keyword extraction fallback:", gemini_err)
+
+    try:
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+        if openrouter_key:
+            async with httpx.AsyncClient() as client:
+                res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={
+                    "Authorization": f"Bearer {openrouter_key}",
+                    "Content-Type": "application/json"
+                }, json={
+                    "model": "openai/gpt-4o-mini",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2
+                })
+                if res.status_code == 200:
+                    ai_data = res.json()
+                    raw = ai_data.get("choices", [{}])[0].get("message", {}).get("content", "[]")
+                    import re
+                    match = re.search(r'\[[\s\S]*\]', raw)
+                    if match:
+                        return {"keywords": json.loads(match.group(0))}
+    except Exception as or_err:
+        print("OpenRouter keyword extraction fallback:", or_err)
+
+    return {"keywords": []}
