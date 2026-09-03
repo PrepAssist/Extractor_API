@@ -119,7 +119,7 @@ async def xray_process_file(
             raise HTTPException(status_code=400, detail=extracted_data.get("message", "Extraction failed"))
 
         if isinstance(extracted_data, dict):
-            extracted_text = extracted_data.get("plain_text") or extracted_data.get("markdown") or str(extracted_data)
+            extracted_text = extracted_data.get("markdown") or extracted_data.get("plain_text") or str(extracted_data)
         else:
             extracted_text = str(extracted_data)
 
