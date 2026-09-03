@@ -19,18 +19,19 @@ class XRayWorkflow:
         # 1. Embedding Service
         t_embed_start = time.perf_counter()
         task_text = f"Represent this UPSC academic sentence for retrieval: {sentence}"
-        vector = embedding_service.embed_xray(task_text)
+        import asyncio
+        vector = await asyncio.to_thread(embedding_service.embed_xray, task_text)
         t_embed = (time.perf_counter() - t_embed_start) * 1000
         print(f"[X-Ray Workflow] Phase 1: Generated {len(vector)}-dimensional embedding successfully in {t_embed:.2f} ms.")
         
         # 2. Retrieval Service (Fetch Top 20)
         t_pinecone_start = time.perf_counter()
-        raw_matches = retrieval_service.search(vector, top_k=20, subject=subject)
+        raw_matches = await asyncio.to_thread(retrieval_service.search, vector, top_k=20, subject=subject)
         t_pinecone = (time.perf_counter() - t_pinecone_start) * 1000
         print(f"[X-Ray Workflow] Phase 2: Pinecone retrieval returned {len(raw_matches)} raw matches in {t_pinecone:.2f} ms.")
         
         # 3. Reranker Service (Keep Top 5 based on dynamic relevance)
-        top_matches = reranker_service.rerank(raw_matches, top_n=5)
+        top_matches = await asyncio.to_thread(reranker_service.rerank, raw_matches, top_n=5)
         print(f"[X-Ray Workflow] Phase 3: Reranker filtered {len(raw_matches)} down to {len(top_matches)} highly relevant matches.")
         for i, m in enumerate(top_matches):
             print(f"  -> Match {i+1} Score: {m.get('score')}")
@@ -65,12 +66,12 @@ CRITICAL QUALITY & FORMATTING RULES:
 2. "history": Write 3-4 detailed sentences tracing historical evolution, background, key committee recommendations, or historical comparisons relevant to this topic.
 3. "current_affairs": Write 3-4 detailed sentences providing contemporary events, news developments, government schemes, or recent metrics over the past 12-24 months.
 4. "references": List 2-3 specific standard UPSC reference books, reports, or commissions (e.g. Laxmikanth, NCERT Class XI Indian Economic Development, Economic Survey, ARC Reports).
-5. "prelims_practice": Generate EXACTLY 5 challenging, high-quality UPSC Prelims MCQs based on or related to this sentence topic. Format as a JSON array of 5 objects, each having keys: question, options (an object with keys a, b, c, d), answer, and explanation.
+5. "prelims_practice": Generate EXACTLY 1 challenging, high-quality UPSC Prelims MCQ based on or related to this sentence topic. Format as a JSON array of 1 object, having keys: question, options (an object with keys a, b, c, d), answer, and explanation.
 
 Generate a JSON object containing these keys:
 1. "deep_dive"
 2. "current_affairs"
-3. "prelims_practice" (Array of 5 MCQ objects)
+3. "prelims_practice" (Array of 1 MCQ object)
 4. "history"
 5. "references"
 
@@ -99,6 +100,13 @@ Output ONLY raw parseable JSON without any markdown formatting or codeblocks.
         
         try:
             generated_package = json_repair.loads(response.text.strip())
+            
+            # If the LLM returned a list (e.g. wrapped in an array), take the first object
+            if isinstance(generated_package, list) and len(generated_package) > 0:
+                generated_package = generated_package[0]
+                
+            if not isinstance(generated_package, dict):
+                generated_package = {}
             
             # Check if it failed
             if isinstance(generated_package, dict) and "I couldn't find" in str(generated_package.get("deep_dive", "")):
