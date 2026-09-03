@@ -1,63 +1,56 @@
 import os
 import io
-import cv2
-import numpy as np
-from PIL import Image
 from pathlib import Path
 from dataclasses import asdict
 from app.document.builder import build_document
+from google import genai
+from google.genai import types as genai_types
+from app.config import settings
 
-# Global lazy initialization variable
-ocr_engine = None
 
 def extract_image(file_path: str):
     ext = Path(file_path).suffix.lower()
     
-    # 1. Preprocess with OpenCV (cv2)
-    # Read image
-    img = cv2.imread(file_path)
-    if img is None:
-        raise ValueError("Failed to read image for preprocessing.")
+    with open(file_path, "rb") as f:
+        image_bytes = f.read()
         
-    # Convert to grayscale
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    extracted_text = ""
     
-    # Denoise
-    denoised = cv2.fastNlMeansDenoising(gray, h=30)
-    
-    # Thresholding (Binarization) to make text pop
-    _, binarized = cv2.threshold(denoised, 127, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-    
-    # Convert back to PIL Image (optional, but requested to utilize Pillow)
-    pil_image = Image.fromarray(binarized)
-    
-    # Save to a temporary preprocessed path for RapidOCR
-    temp_path = file_path + "_preprocessed.jpg"
-    pil_image.save(temp_path)
-    
-    try:
-        # 2. Extract with RapidOCR (ONNX runtime port of PaddleOCR to bypass macOS paddlepaddle bugs)
-        global ocr_engine
-        if ocr_engine is None:
-            from rapidocr_onnxruntime import RapidOCR
-            ocr_engine = RapidOCR()
+    if api_key:
+        try:
+            client = genai.Client(api_key=api_key)
+            # Use synchronous generate_content
+            GENERAL_OCR_PROMPT = (
+                "You are a highly accurate OCR engine. "
+                "Your task is to extract ALL text from this image exactly as it appears. "
+                "Meticulously preserve the layout, structure, columns, headers, and paragraphs using clean Markdown. "
+                "Do not summarize, do not omit anything, and do not add any conversational filler. "
+                "If it is a newspaper or multi-column document, ensure articles and paragraphs are logically grouped and ordered. "
+                "Just return the extracted markdown text."
+            )
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=[
+                    GENERAL_OCR_PROMPT,
+                    genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg" if ext in [".jpg", ".jpeg"] else f"image/{ext[1:]}")
+                ]
+            )
+            extracted_text = response.text.strip() if response.text else ""
+            if extracted_text.startswith("```markdown"):
+                extracted_text = extracted_text[len("```markdown"):].strip()
+            if extracted_text.startswith("```"):
+                extracted_text = extracted_text[3:].strip()
+            if extracted_text.endswith("```"):
+                extracted_text = extracted_text[:-3].strip()
+        except Exception as e:
+            print(f"[image.py] Gemini Vision extraction failed: {e}")
             
-        result, elapse = ocr_engine(temp_path)
+    if not extracted_text:
+        # Fallback to simple fallback or error
+        raise ValueError("Gemini OCR engine failed to extract text from the image.")
         
-        extracted_text = ""
-        if result:
-            for line in result:
-                extracted_text += line[1] + "\n"
-        
-        extracted_text = extracted_text.strip()
-        if not extracted_text:
-            raise ValueError("OCR engine failed to extract text from the image.")
-            
-    finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-
-    # 3. Build Document Object
+    # Build Document Object
     document_obj = build_document(
         document_type="image",
         filename=Path(file_path).name,

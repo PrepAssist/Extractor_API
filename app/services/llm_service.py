@@ -25,10 +25,13 @@ class LLMService:
         
         if client:
             try:
-                response = client.models.generate_content(
-                    model=request.model.value,
-                    contents=request.prompt
-                )
+                import asyncio
+                def _gen():
+                    return client.models.generate_content(
+                        model=request.model.value,
+                        contents=request.prompt
+                    )
+                response = await asyncio.to_thread(_gen)
                 return parse(response)
             except Exception as e:
                 print(f"[LLMService] Google Gemini call failed ({e}). Attempting OpenRouter failover...")
