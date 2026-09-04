@@ -98,9 +98,12 @@ def parse_quiz_json(raw_text: str) -> List[Dict[str, Any]]:
                 if not isinstance(q, dict):
                     continue
                     
+                raw_q_text = q.get("questionText") or q.get("question") or q.get("text", "Missing Question")
+                clean_q_text = re.sub(r'^(?:Question|Que\.?|Q\.?)\s*#?\d+[\s.:)-]+\s*', '', str(raw_q_text), flags=re.IGNORECASE)
+                clean_q_text = re.sub(r'^\d+[\s.:)-]+\s*', '', clean_q_text).strip()
                 formatted_q = {
                     "subject": q.get("subject", "General"),
-                    "questionText": q.get("questionText") or q.get("question") or q.get("text", "Missing Question"),
+                    "questionText": clean_q_text or "Missing Question",
                     "options": [],
                     "explanation": q.get("explanation") or q.get("reason", "No explanation provided.")
                 }
@@ -438,7 +441,7 @@ Your assigned section is Section {req.section_index + 1} of {num_sections}: Ques
 
 CRITICAL MANDATE:
 - You MUST extract or formulate EXACTLY {target_count} high-quality Multiple Choice Questions (MCQs) for this section.
-- Explicitly number your questions #{start_q} to #{end_q}.
+- In "questionText", provide ONLY the clean substantive question statement without prefixing numbers (do NOT include "Question #...", "Q1.", or number prefixes).
 - If this section contains explicit exam questions, extract them accurately with their 4 options and detailed UPSC analytical explanations.
 - If this section has fewer explicit questions, formulate standard UPSC Prelims MCQs based on the facts, constitutional articles, policies, economic indicators, and concepts in this text until you have EXACTLY {target_count} questions.
 - Every question MUST have 4 distinct options with ids "a", "b", "c", "d".
@@ -450,7 +453,7 @@ JSON STRUCTURE:
 [
   {{
     "subject": "Polity / Economy / Geography / Environment / History / Science & Tech",
-    "questionText": "Question #{start_q}. ...",
+    "questionText": "Which of the following statements is correct?",
     "options": [
       {{"id": "a", "text": "First option"}},
       {{"id": "b", "text": "Second option"}},
@@ -511,7 +514,7 @@ STRUCTURED MARKDOWN EXAM CONTENT CHUNK (Section {req.section_index + 1} of {num_
 
     async with get_session_lock(req.job_id):
         current_session = get_quiz_session(req.job_id) or session
-        current_session.setdefault("collected_questions", []).extend(valid_qs)
+        current_session.setdefault("section_map", {})[str(req.section_index)] = valid_qs
         save_quiz_session(req.job_id, current_session)
 
     return {
@@ -528,7 +531,11 @@ async def finalize_job(req: FinalizeJobRequest):
     file_hash = session.get("file_hash", "") if session else ""
 
     candidates = []
-    if session and session.get("collected_questions"):
+    if session and session.get("section_map"):
+        s_map = session["section_map"]
+        for idx in sorted(map(int, s_map.keys())):
+            candidates.extend(s_map[str(idx)])
+    elif session and session.get("collected_questions"):
         candidates.extend(session["collected_questions"])
     if req.client_questions:
         candidates.extend(req.client_questions)
