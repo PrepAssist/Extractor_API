@@ -4,7 +4,12 @@ from fastapi import FastAPI
 import app.agents.startup
 from dotenv import load_dotenv
 
-load_dotenv()
+from pathlib import Path
+_env_path = Path(__file__).resolve().parent.parent / ".env"
+if _env_path.exists():
+    load_dotenv(dotenv_path=_env_path)
+else:
+    load_dotenv()
 
 app = FastAPI(
     title="PrepAssist Extractor",
