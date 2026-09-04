@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import math
+import re
 import httpx
 import base64
 import fitz  # PyMuPDF
@@ -112,7 +113,7 @@ def format_json_val_to_markdown(val, depth: int = 0) -> str:
 
 router = APIRouter(prefix="/extract/advanced", tags=["Advanced Extraction"])
 
-def update_job_progress(job_id: Optional[str], progress: int, status: str, state: str = "Extracting", extracted_text: Optional[str] = None):
+def update_job_progress(job_id: Optional[str], progress: int, status: str, state: str = "Extracting", extracted_text: Optional[str] = None, chunks: Optional[dict] = None, extracted_title: Optional[str] = None):
     if not job_id or not db:
         return
     try:
@@ -125,17 +126,22 @@ def update_job_progress(job_id: Optional[str], progress: int, status: str, state
         }
         if extracted_text is not None:
             update_data["extracted_text"] = extracted_text
+        if chunks is not None:
+            update_data["chunks"] = chunks
+        if extracted_title is not None:
+            update_data["extracted_title"] = extracted_title
+            update_data["title"] = extracted_title
             
         db.collection("extraction_jobs").document(job_id).set(update_data, merge=True)
     except Exception as e:
         print(f"[Progress Update Failed] {e}")
 
 async def cleanup_job(job_id: Optional[str]):
-    """Background task to delete the extraction_job document after a delay."""
+    """Background task to delete the extraction_job document after a generous delay so slow networks across India can finish reading it."""
     if not job_id or not db:
         return
     try:
-        await asyncio.sleep(60) # Give UI time to read 100% complete
+        await asyncio.sleep(180) # 3 minutes grace period for slow networks
         await asyncio.to_thread(lambda: db.collection("extraction_jobs").document(job_id).delete())
         print(f"[Cleanup] Deleted extraction_jobs/{job_id}")
     except Exception as e:
@@ -250,6 +256,13 @@ async def process_chunk(chunk_text: str, index: int, api_key: str, allowed_subje
     # 25K chars produces ~6-8K token responses — safely within the 8192 token output limit
     allowed_list = allowed_subjects_str if allowed_subjects_str else '"Geography", "History", "Art & Culture", "Economy", "Environment", "Polity", "Science and Technology"'
     prompt = get_study_notes_extraction_prompt(chunk_text, index, allowed_list)
+    prompt += """
+
+CRITICAL HEADING AND CONTENT BALANCE INSTRUCTIONS:
+1. DO NOT OVER-HEADER THE DOCUMENT: Do NOT create a new header (## or ###) every 1-2 sentences. Avoid turning every numbered point (like 1.1, 1.2, 1.3) into a separate massive heading.
+2. CONTINUOUS EXHAUSTIVE PROSE: Group related concepts together into rich, comprehensive, textbook-style explanatory paragraphs under broad thematic sections (e.g. ## Constitutional Framework & Institutional Mechanics).
+3. USE INLINE HIGHLIGHTS: For sub-topics and landmark cases, use bold inline lead-ins (e.g. **Maneka Gandhi v. Union of India (1978):** Explanation...) within well-developed paragraphs rather than creating endless fragmented headers.
+4. TEXT-TO-HEADER RATIO: The notes MUST be 80%+ rich, substantive explanatory paragraphs and text, NOT a thin skeleton of headers."""
 
     result_text = ""
     try:
@@ -347,6 +360,94 @@ async def process_chunk(chunk_text: str, index: int, api_key: str, allowed_subje
         return {}
 
 
+def derive_ai_note_title(filename: str, markdown_content: str) -> str:
+    """
+    Extracts a clean, academic, professional UPSC note title from markdown content or filename.
+    """
+    if markdown_content:
+        for line in markdown_content.splitlines():
+            line = line.strip()
+            if line.startswith("# ") or line.startswith("## ") or line.startswith("### "):
+                clean = re.sub(r"^#{1,3}\s+", "", line).strip()
+                clean = re.sub(r"^(?:\d+[\.\)]\s*|[A-Z][\.\)]\s*|Chapter\s+\d+[:\-]?\s*|Part\s+[IVXLCDM]+[:\-]?\s*)", "", clean, flags=re.IGNORECASE).strip()
+                clean = re.sub(r"[\*_`]", "", clean).strip()
+                if 5 <= len(clean) <= 90:
+                    fn_lower = filename.lower()
+                    if ("lakshmikant" in fn_lower or "polit" in fn_lower) and "polit" not in clean.lower():
+                        return f"{clean} (Polity)"
+                    if "economy" in fn_lower and "economy" not in clean.lower():
+                        return f"{clean} (Economy)"
+                    if "history" in fn_lower and "history" not in clean.lower():
+                        return f"{clean} (History)"
+                    if "geography" in fn_lower and "geography" not in clean.lower():
+                        return f"{clean} (Geography)"
+                    return clean
+    clean_fn = re.sub(r"\.[^/.]+$", "", filename)
+    clean_fn = re.sub(r"[-_]+", " ", clean_fn)
+    clean_fn = re.sub(r"[\(\)\[\]\{\}]", " ", clean_fn)
+    clean_fn = re.sub(r"\b(19|20)\d{2}\b", "", clean_fn)
+    clean_fn = re.sub(r"\b(book|notes|pdf|document|scanned|converted|download|untitled)\b", "", clean_fn, flags=re.IGNORECASE)
+    clean_fn = re.sub(r"\bLakshmikant\b", "Laxmikanth", clean_fn, flags=re.IGNORECASE)
+    clean_fn = re.sub(r"\bPolit\b", "Polity", clean_fn, flags=re.IGNORECASE)
+    clean_fn = " ".join(clean_fn.split()).title()
+    return clean_fn or "Study Note"
+
+
+def chunk_text_by_boundary(text: str, target_size: int = 60_000) -> list[str]:
+    """
+    Splits text into chunks of approximately `target_size` characters,
+    respecting semantic boundaries (paragraph breaks \n\n, newline \n, or sentence endings . )
+    to prevent chopping words, definitions, or table cells across chunks.
+    """
+    if not text:
+        return []
+    if len(text) <= target_size:
+        return [text]
+
+    chunks = []
+    start = 0
+    total_len = len(text)
+
+    while start < total_len:
+        end = min(start + target_size, total_len)
+        if end < total_len:
+            # Look backwards from end for a good split point within the last 6000 chars (10% window)
+            window_start = max(start + target_size - 6_000, start)
+            window = text[window_start:end]
+
+            # 1. Try paragraph break
+            p_idx = window.rfind("\n\n")
+            if p_idx != -1:
+                split_point = window_start + p_idx + 2
+            else:
+                # 2. Try single newline
+                n_idx = window.rfind("\n")
+                if n_idx != -1:
+                    split_point = window_start + n_idx + 1
+                else:
+                    # 3. Try sentence boundary (period followed by space or newline)
+                    s_idx = max(window.rfind(". "), window.rfind(".\n"))
+                    if s_idx != -1:
+                        split_point = window_start + s_idx + 2
+                    else:
+                        # 4. Try whitespace
+                        w_idx = window.rfind(" ")
+                        if w_idx != -1:
+                            split_point = window_start + w_idx + 1
+                        else:
+                            # Hard split if no delimiter found
+                            split_point = end
+        else:
+            split_point = end
+
+        chunk = text[start:split_point].strip()
+        if chunk:
+            chunks.append(chunk)
+        start = split_point
+
+    return chunks
+
+
 @router.post("/pdf-split")
 async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] = Form(None), allowed_subjects: Optional[str] = Form(None)):
     if not pdf.filename.lower().endswith(".pdf"):
@@ -359,7 +460,8 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     cached_split = await get_pdf_cache(buffer, 'ai_split')
     if cached_split:
         print("[PDF-SPLIT CACHE HIT] Entire split response found!")
-        update_job_progress(job_id, 100, "Loaded fully formatted notes from Server Cache instantly!", state="Completed")
+        update_job_progress(job_id, 100, "Loaded fully formatted notes from Server Cache instantly!", state="Completed", chunks=cached_split)
+        asyncio.create_task(cleanup_job(job_id))
         return {"chunks": cached_split}
 
     update_job_progress(job_id, 10, "Extracting raw text from PDF...", state="Extracting")
@@ -386,13 +488,11 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             update_job_progress(job_id, 0, f"Text extraction failed: {str(e)}", state="Failed")
             raise HTTPException(status_code=400, detail=f"PDF text extraction failed: {str(e)}")
 
-    # Fully Dynamic Adaptive Chunking Algorithm (handles 2MB to 100MB PDFs with 0% text loss)
+    # Fully Dynamic Adaptive Chunking Algorithm (boundary-aware semantic splitting)
     total_len = len(extracted_text)
     CHUNK_SIZE = 60_000  # 60K chars per chunk
-    num_chunks = max(1, math.ceil(total_len / CHUNK_SIZE))
-    
-    text_chunks = [extracted_text[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE] for i in range(num_chunks)]
-    print(f"PDF size: {len(buffer)} bytes (~{total_len} chars) -> dynamically split into {len(text_chunks)} parallel chunks (0% text lost).")
+    text_chunks = chunk_text_by_boundary(extracted_text, CHUNK_SIZE)
+    print(f"PDF size: {len(buffer)} bytes (~{total_len} chars) -> dynamically split into {len(text_chunks)} boundary-safe parallel chunks (0% text lost).")
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
@@ -406,8 +506,8 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     completed_chunks = 0
     total_chunks = len(text_chunks)
 
-    # Bounded concurrency semaphore (max 40 parallel chunks) to utilize paid API tier
-    sem = asyncio.Semaphore(40)
+    # Bounded concurrency semaphore (max 10 parallel chunks) to prevent Gemini 429 rate limit
+    sem = asyncio.Semaphore(10)
 
     async def process_chunk_with_progress(chunk, index, api_key, allowed_subjects_str):
         nonlocal completed_chunks
@@ -468,7 +568,8 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             update_job_progress(job_id, 0, "AI could not extract subject categories from this document.", state="Failed")
             raise HTTPException(status_code=400, detail="AI failed to extract any relevant subject categories from the document.")
 
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed")
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", chunks=merged_chunks)
+    asyncio.create_task(cleanup_job(job_id))
     try:
         await set_pdf_cache(buffer, 'ai_split', merged_chunks)
     except Exception as cache_err:
@@ -478,6 +579,13 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
 
 async def process_single_pdf_chunk(chunk_text: str, index: int, api_key: str):
     prompt = get_pdf_general_extraction_prompt(chunk_text, index)
+    prompt += """
+
+CRITICAL HEADING AND CONTENT BALANCE INSTRUCTIONS:
+1. DO NOT OVER-HEADER THE DOCUMENT: Do NOT create a new header (## or ###) every 1-2 sentences. Avoid turning every numbered point (like 1.1, 1.2, 1.3) into a separate massive heading.
+2. CONTINUOUS EXHAUSTIVE PROSE: Group related concepts together into rich, comprehensive, textbook-style explanatory paragraphs under broad thematic sections.
+3. USE INLINE HIGHLIGHTS: For sub-topics, landmark cases, and indicators, use bold inline lead-ins inside paragraphs rather than creating dozens of fragmented headers.
+4. TEXT-TO-HEADER RATIO: The notes MUST be 80%+ rich, substantive explanatory paragraphs and text, NOT a thin skeleton of headers."""
 
     try:
         client = genai.Client(api_key=api_key)
@@ -544,10 +652,11 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     cached_ai = await get_pdf_cache(buffer, 'ai_general')
     if cached_ai:
         print("[PDF CACHE HIT] Entire AI-formatted notes found!")
-        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai)
-        complete_note_extraction(note_id, cached_ai, title=pdf.filename)
+        ai_title = derive_ai_note_title(pdf.filename, cached_ai)
+        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai, extracted_title=ai_title)
+        complete_note_extraction(note_id, cached_ai, title=ai_title)
         asyncio.create_task(cleanup_job(job_id))
-        return {"text": cached_ai}
+        return {"text": cached_ai, "title": ai_title}
 
     doc_id = job_id or str(uuid.uuid4())
     storage_path = f"uploads/pdfs/{doc_id}.pdf"
@@ -605,28 +714,28 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
             "text": "Mock Extraction text since Google API Key is missing.\n\n" + extracted_text[:500]
         }
 
-    # Fully Dynamic Adaptive Chunking Algorithm (handles 2MB to 100MB PDFs with 0% text loss)
+    # Fully Dynamic Adaptive Chunking Algorithm (boundary-aware semantic splitting)
     total_len = len(extracted_text)
     CHUNK_SIZE = 60_000  # 60K chars per chunk
-    num_chunks = max(1, math.ceil(total_len / CHUNK_SIZE))
-    
-    text_chunks = [extracted_text[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE] for i in range(num_chunks)]
-    print(f"Single PDF size: {len(buffer)} bytes (~{total_len} chars) -> dynamically split into {len(text_chunks)} parallel chunks (0% text lost).")
+    text_chunks = chunk_text_by_boundary(extracted_text, CHUNK_SIZE)
+    print(f"Single PDF size: {len(buffer)} bytes (~{total_len} chars) -> dynamically split into {len(text_chunks)} boundary-safe parallel chunks (0% text lost).")
 
     update_job_progress(job_id, 60, "AI is structuring notes in parallel...", state="Formatting")
 
     completed_chunks = 0
     total_chunks = len(text_chunks)
+    sem = asyncio.Semaphore(10)
 
     async def _process_with_progress(chunk, index, key):
         nonlocal completed_chunks
-        res = await process_single_pdf_chunk(chunk, index, key)
-        completed_chunks += 1
-        pct = 60 + int((completed_chunks / total_chunks) * 35)
-        update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
-        return res
+        async with sem:
+            res = await process_single_pdf_chunk(chunk, index, key)
+            completed_chunks += 1
+            pct = 60 + int((completed_chunks / total_chunks) * 35)
+            update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
+            return res
 
-    print(f"Processing {total_chunks} chunks in parallel for Single PDF...")
+    print(f"Processing {total_chunks} chunks with bounded concurrency (10 max) for Single PDF...")
     tasks = [_process_with_progress(chunk, i, api_key) for i, chunk in enumerate(text_chunks)]
     results = await asyncio.gather(*tasks)
 
@@ -649,12 +758,14 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         formatted_results = [format_json_val_to_markdown(r).strip() for r in valid_results if r]
         response_text = "\n\n---\n\n".join([r for r in formatted_results if len(r) > 10])
 
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
-    complete_note_extraction(note_id, response_text, title=pdf.filename)
+    ai_generated_title = derive_ai_note_title(pdf.filename, response_text)
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text, extracted_title=ai_generated_title)
+    complete_note_extraction(note_id, response_text, title=ai_generated_title)
     await set_pdf_cache(buffer, 'ai_general', response_text)
     asyncio.create_task(cleanup_job(job_id))
     return {
-        "text": response_text
+        "text": response_text,
+        "title": ai_generated_title
     }
 
 
@@ -683,10 +794,11 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
     cached_ai = await get_pdf_cache(buffer, 'ai_general')
     if cached_ai:
         print("[DOCX CACHE HIT] Entire AI-formatted notes found!")
-        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai)
-        complete_note_extraction(note_id, cached_ai, title=document.filename)
+        ai_title = derive_ai_note_title(document.filename, cached_ai)
+        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai, extracted_title=ai_title)
+        complete_note_extraction(note_id, cached_ai, title=ai_title)
         asyncio.create_task(cleanup_job(job_id))
-        return {"text": cached_ai}
+        return {"text": cached_ai, "title": ai_title}
 
     doc_id = job_id or str(uuid.uuid4())
     storage_path = f"uploads/docx/{doc_id}.docx"
@@ -782,12 +894,14 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
         formatted_results = [format_json_val_to_markdown(r).strip() for r in valid_results if r]
         response_text = "\n\n---\n\n".join([r for r in formatted_results if len(r) > 10])
 
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text)
-    complete_note_extraction(note_id, response_text, title=document.filename)
+    ai_generated_title = derive_ai_note_title(document.filename, response_text)
+    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text, extracted_title=ai_generated_title)
+    complete_note_extraction(note_id, response_text, title=ai_generated_title)
     await set_pdf_cache(buffer, 'ai_general', response_text)
     asyncio.create_task(cleanup_job(job_id))
     return {
-        "text": response_text
+        "text": response_text,
+        "title": ai_generated_title
     }
 
 
