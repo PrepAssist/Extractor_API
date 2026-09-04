@@ -9,3 +9,4 @@ uploads/
 *.jpg
 *.pdf
 *output*.json
+app/cache_storage/
