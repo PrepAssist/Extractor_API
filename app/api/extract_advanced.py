@@ -1242,20 +1242,20 @@ async def process_newspaper(req: NewspaperRequest):
             raise HTTPException(status_code=500, detail=f"Gemini Validation Crash: {gError}. No OpenRouter fallback available.")
             
         or_prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}. 
-Extract EXACTLY 9 distinct, high-yield UPSC topics from this pre-filtered text. Do not return any fewer than 9 articles.
+Extract between 9 and 12 distinct, high-yield UPSC topics from this pre-filtered text. You MUST extract AT LEAST 9 topics and AT MOST 12 topics. Under no circumstances return fewer than 9 topics.
 
 CRITICAL MANDATORY LENGTH & DEPTH REQUIREMENTS:
-For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~600 TO 800 WORDS.
+For EVERY extracted topic/block, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~500 TO 700 WORDS.
 
 FORMATTING RULE: You MUST use proper Markdown spacing for readability! Use `\n\n` to create new paragraphs, and `##` or `###` for subheadings. Do NOT output a single wall of text!
 
 You MUST include ALL 5 of the following structured sections with sub-headings and detailed bullet points in the 'content' string for EVERY topic:
 
-### Context & Deep Background (150-200 words)
-### Key Technical Highlights & Data Points (200-250 words)
-### Constitutional, Legal & Policy Framework (150-200 words)
-### Comparative & Analytical Breakdown (100-150 words)
-### UPSC Exam Relevance & Key Takeaways (100-150 words)
+### Context & Deep Background (100-150 words)
+### Key Technical Highlights & Data Points (150-200 words)
+### Constitutional, Legal & Policy Framework (100-150 words)
+### Comparative & Analytical Breakdown (80-120 words)
+### UPSC Exam Relevance & Key Takeaways (80-120 words)
 
 Write with maximum analytical detail, depth, and academic rigor."""
 
@@ -1346,11 +1346,13 @@ Write with maximum analytical detail, depth, and academic rigor."""
                 seen_titles.add(norm)
 
     # 6. GUARANTEE MINIMUM 9 TOPICS (UPSC SYLLABUS MANDATE)
-    # If initial valid articles are fewer than 9, immediately synthesize supplemental articles to reach at least 9.
-    if len(valid_results) < 9:
+    # Loop to guarantee at least 9 valid topics are returned
+    attempts = 0
+    while len(valid_results) < 9 and attempts < 2:
+        attempts += 1
         needed = 9 - len(valid_results)
         existing_titles = [r["title"] for r in valid_results]
-        print(f"[Newspaper Extractor] Valid topics after initial pass: {len(valid_results)}. UPSC mandate requires minimum 9. Extracting {needed} supplemental topics...")
+        print(f"[Newspaper Extractor] Valid topics: {len(valid_results)}. UPSC mandate requires minimum 9. Extracting {needed} supplemental topics (attempt {attempts})...")
 
         supp_prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}.
 We have ALREADY extracted the following topics:
