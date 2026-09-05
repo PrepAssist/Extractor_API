@@ -835,7 +835,8 @@ PIB RELEASE CONTENT:
             
             u_title = parsed_result.get("title", original_title)
             u_tags = [str(t).lower().strip() for t in parsed_result.get("tags", []) if str(t).strip()]
-            u_content = parsed_result.get("content", "")
+            from app.api.extract_advanced import clean_html_to_markdown
+            u_content = clean_html_to_markdown(parsed_result.get("content", ""))
             
             if not u_content:
                 raise Exception("AI successfully parsed text but output empty summary content.")

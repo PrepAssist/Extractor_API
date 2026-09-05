@@ -186,6 +186,92 @@ def extract_raw_text(buffer: bytes) -> str:
     doc.close()
     return "\n\n".join(text_parts)
 
+def clean_html_to_markdown(text: str) -> str:
+    """
+    Converts rogue HTML tags (<li>, <b>, <ul>, <div>, <p>, etc.) into standard, clean Markdown.
+    Ensures that bullet lists, bold text, paragraphs, and headings are properly structured without raw HTML leakage.
+    """
+    if not text or not isinstance(text, str):
+        return ""
+
+    # 1. Convert headings to markdown
+    text = re.sub(r'<h1[^>]*>(.*?)</h1>', r'\n# \1\n', text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r'<h2[^>]*>(.*?)</h2>', r'\n## \1\n', text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r'<h3[^>]*>(.*?)</h3>', r'\n### \1\n', text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r'<h4[^>]*>(.*?)</h4>', r'\n#### \1\n', text, flags=re.IGNORECASE | re.DOTALL)
+
+    # 2. Convert blockquotes and horizontal rules
+    text = re.sub(r'<blockquote[^>]*>(.*?)</blockquote>', r'\n> \1\n', text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r'<hr\s*/?>', '\n---\n', text, flags=re.IGNORECASE)
+
+    # 3. Convert list items with bold headers: <li><b>Title</b>: text</li> or <li><strong>Title</strong>: text</li>
+    text = re.sub(r'<li>\s*<(?:b|strong)>(.*?)</(?:b|strong)>\s*:?\s*', r'\n* **\1**: ', text, flags=re.IGNORECASE | re.DOTALL)
+
+    # 4. Convert pre-numbered <li> items e.g. <li>1. Item</li>
+    text = re.sub(r'<li>\s*(\d+[.)]\s*)', r'\n\1', text, flags=re.IGNORECASE)
+
+    # 5. Convert general <li> items to markdown bullet points
+    text = re.sub(r'<li>\s*', r'\n* ', text, flags=re.IGNORECASE)
+    text = re.sub(r'</li>\s*', '\n', text, flags=re.IGNORECASE)
+
+    # 6. Convert bold tags to markdown
+    text = re.sub(r'<(?:b|strong)>(.*?)</(?:b|strong)>', r'**\1**', text, flags=re.IGNORECASE | re.DOTALL)
+
+    # 7. Convert italic tags to markdown
+    text = re.sub(r'<(?:i|em)>(.*?)</(?:i|em)>', r'*\1*', text, flags=re.IGNORECASE | re.DOTALL)
+
+    # 8. Convert paragraph tags to double newlines
+    text = re.sub(r'</p>', '\n\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<p[^>]*>', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
+
+    # 9. Remove structural container tags
+    text = re.sub(r'</?(?:div|ul|ol|span|section|article)[^>]*>', '\n', text, flags=re.IGNORECASE)
+
+    # 10. Strip any remaining rogue HTML tags
+    text = re.sub(r'<[^>]+>', '', text)
+
+    # 11. Clean up extra whitespace and empty lines
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r'\n[ \t]+', '\n', text)
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
+def extract_newspaper_markdown(buffer: bytes) -> str:
+    """
+    Extracts text from multi-column newspaper PDFs directly into clean Markdown (pymupdf4llm),
+    preserving column order, article titles (# Headline), section headers, and paragraph boundaries.
+    Falls back to native fitz text extraction if pymupdf4llm encounters an error.
+    NOTE: In accordance with client requirements, NO caching is performed.
+    """
+    try:
+        with fitz.open(stream=buffer, filetype="pdf") as doc:
+            try:
+                import pymupdf4llm
+                print(f"[Newspaper Markdown Extractor] Converting {len(doc)} newspaper pages via pymupdf4llm (use_ocr=False)...")
+                md_text = pymupdf4llm.to_markdown(doc, use_ocr=False)
+                if md_text and len(md_text.strip()) > 100:
+                    md_text = clean_html_to_markdown(md_text)
+                    print(f"[Newspaper Markdown Extractor] Successfully extracted {len(md_text)} structured markdown characters.")
+                    return md_text
+            except Exception as md_err:
+                print(f"[Newspaper Markdown Extractor] pymupdf4llm fallback to native text: {md_err}")
+
+            # Fallback to standard page.get_text("text")
+            text_parts = []
+            for i, page in enumerate(doc):
+                try:
+                    t = page.get_text("text")
+                    if t:
+                        text_parts.append(t)
+                except Exception as page_err:
+                    print(f"[PyMuPDF Page {i+1} Extract Warning] {page_err}")
+            return "\n\n".join(text_parts)
+    except Exception as doc_err:
+        print(f"[Newspaper Markdown Extractor] Fatal fitz open error: {doc_err}")
+        return ""
+
+
 async def get_pdf_cache(buffer: bytes, cache_type: str):
     if not db:
         return None
@@ -1022,10 +1108,11 @@ RAW_UPSC_SCHEMA_DICT = {
 
 _ocr_engine_instance = None
 
-def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 6) -> str:
-    """Pillar 5: Zero-Cost Local OCR Fallback using PyMuPDF rendering & RapidOCR (PaddleOCR port)."""
+def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 10) -> str:
+    """Pillar 5: Zero-Cost Local OCR Fallback using PyMuPDF rendering & RapidOCR across broadsheet editorial and national news pages."""
     global _ocr_engine_instance
     import gc
+    import numpy as np
     doc = fitz.open(stream=buffer, filetype="pdf")
     ocr_text = ""
     try:
@@ -1033,10 +1120,23 @@ def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 6) -> str:
             from rapidocr_onnxruntime import RapidOCR
             _ocr_engine_instance = RapidOCR()
             
-        pages_to_process = min(len(doc), max_pages)
-        for page_num in range(pages_to_process):
+        total_p = len(doc)
+        if total_p <= max_pages:
+            page_indices = list(range(total_p))
+        else:
+            # Front page + smart sample across middle editorial, national, economy & world band (25% to 80%)
+            selected = [0]
+            mid_start = max(1, int(total_p * 0.25))
+            mid_end = min(total_p - 1, int(total_p * 0.80))
+            cand = list(range(mid_start, mid_end + 1))
+            indices = [cand[int(i)] for i in np.linspace(0, len(cand) - 1, max_pages - 1)]
+            selected.extend(indices)
+            page_indices = sorted(list(set(selected)))
+
+        print(f"[Newspaper OCR Fallback] Processing {len(page_indices)} high-yield pages (indices: {page_indices}) out of {total_p} total pages...")
+        for page_num in page_indices:
             page = doc[page_num]
-            pix = page.get_pixmap(dpi=100)
+            pix = page.get_pixmap(dpi=90)
             img_bytes = pix.tobytes("jpg")
             result, _ = _ocr_engine_instance(img_bytes)
             if result:
@@ -1063,13 +1163,13 @@ async def process_newspaper(req: NewspaperRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to download PDF: {str(e)}")
 
-    # 2. Extract Text using PyMuPDF (fitz)
+    # 2. Extract Text using PyMuPDF (fitz) converted into structured Markdown
     try:
-        extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
+        extracted_text = await asyncio.to_thread(extract_newspaper_markdown, buffer)
         # Pillar 5: Zero-cost local OCR fallback for scanned PDFs
         if not extracted_text or len(extracted_text.strip()) < 50:
-            print("[Pillar 5] No readable embedded text found in PDF. Engaging Zero-Cost Local RapidOCR Fallback...")
-            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 6)
+            print("[Pillar 5] No readable embedded text found in PDF. Engaging Zero-Cost Local RapidOCR Fallback across high-yield pages...")
+            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 10)
             
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found in PDF even after OCR fallback.")
@@ -1113,7 +1213,7 @@ async def process_newspaper(req: NewspaperRequest):
                     max_output_tokens=65536
                 )
             ),
-            timeout=540.0
+            timeout=150.0
         )
         result_text = response.text.strip() if response.text else ""
         if result_text:
@@ -1134,7 +1234,9 @@ async def process_newspaper(req: NewspaperRequest):
 
             if not isinstance(parsed_results, list) or len(parsed_results) == 0:
                 raise ValueError("Gemini returned empty or invalid results array.")
+            gemini_worked = True
     except Exception as gError:
+        gemini_worked = False
         print(f"Gemini Processing Failed: {gError}. Initiating OpenRouter Fallback...")
         if not openrouter_key:
             raise HTTPException(status_code=500, detail=f"Gemini Validation Crash: {gError}. No OpenRouter fallback available.")
@@ -1171,7 +1273,7 @@ Write with maximum analytical detail, depth, and academic rigor."""
                             {"role": "user", "content": f"{or_prompt}\n\nTEXT:\n{synthesis_payload}"}
                         ]
                     },
-                    timeout=540.0
+                    timeout=150.0
                 )
                 or_resp.raise_for_status()
                 or_data = or_resp.json()
@@ -1199,7 +1301,132 @@ Write with maximum analytical detail, depth, and academic rigor."""
     if not parsed_results:
         raise HTTPException(status_code=500, detail="The AI successfully read the document but output 0 items!")
 
-    return {"results": parsed_results}
+    # Helper to validate, clean, and standardize individual article items
+    def sanitize_article(r: dict) -> Optional[dict]:
+        if not isinstance(r, dict):
+            return None
+        raw_title = str(r.get("title", "")).strip()
+        cleaned_title = re.sub(r'^(?:#+\s*)+', '', raw_title).strip().strip('"\'')
+        if not cleaned_title or len(cleaned_title) < 6 or len(cleaned_title) > 160:
+            return None
+        # Reject leaked prompt subheadings or instructions as article titles
+        invalid_frags = [
+            "comparative & analytical", "context & deep", "key technical highlights",
+            "constitutional, legal", "upsc exam relevance", "ivalid:content",
+            "key provisions / core facts", "critical analysis / pros & cons"
+        ]
+        if any(frag in cleaned_title.lower() for frag in invalid_frags):
+            return None
+        raw_content = str(r.get("content", "")).strip()
+        words = len(raw_content.split())
+        if words < 120:
+            return None
+        
+        tags = r.get("tags", [])
+        if not isinstance(tags, list) or not tags:
+            tags = ["Current Affairs", "UPSC"]
+        else:
+            tags = [str(t).strip() for t in tags if str(t).strip()]
+            
+        return {
+            "title": cleaned_title,
+            "tags": tags,
+            "content": clean_html_to_markdown(raw_content)
+        }
+
+    # Deduplicate and validate articles from the initial pass
+    valid_results = []
+    seen_titles = set()
+    for r in (parsed_results if isinstance(parsed_results, list) else []):
+        art = sanitize_article(r)
+        if art:
+            norm = art["title"].lower().strip()
+            if norm not in seen_titles:
+                valid_results.append(art)
+                seen_titles.add(norm)
+
+    # 6. GUARANTEE MINIMUM 9 TOPICS (UPSC SYLLABUS MANDATE)
+    # If initial valid articles are fewer than 9, immediately synthesize supplemental articles to reach at least 9.
+    if len(valid_results) < 9:
+        needed = 9 - len(valid_results)
+        existing_titles = [r["title"] for r in valid_results]
+        print(f"[Newspaper Extractor] Valid topics after initial pass: {len(valid_results)}. UPSC mandate requires minimum 9. Extracting {needed} supplemental topics...")
+
+        supp_prompt = f"""You are a top-tier UPSC Civil Services Examiner analyzing today's {req.provider}.
+We have ALREADY extracted the following topics:
+{json.dumps(existing_titles)}
+
+CRITICAL MANDATORY REQUIREMENT:
+You MUST extract at least {needed} ADDITIONAL, UNIQUE high-yield UPSC topics from the text below that do NOT duplicate any of the topics listed above.
+You may draw from national policy news, Supreme Court orders, economic reforms, social issues, science/defense developments, and international relations reported in the text.
+
+For EVERY additional topic, write an EXHAUSTIVE, IN-DEPTH UPSC MASTER MENTOR ANALYSIS of ~600 TO 800 WORDS.
+Follow the exact mandatory 5-section Markdown format:
+### 1. Context & Deep Background
+### 2. Key Provisions / Core Facts
+### 3. Constitutional, Legal & Policy Framework
+### 4. Critical Analysis / Pros & Cons
+### 5. UPSC Prelims & Mains Takeaways"""
+
+        try:
+            supp_text = ""
+            if gemini_worked and client:
+                supp_resp = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model='gemini-2.5-flash',
+                        contents=f"{supp_prompt}\n\nTEXT:\n{synthesis_payload}",
+                        config=genai_types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            response_schema=RAW_UPSC_SCHEMA_DICT,
+                            max_output_tokens=65536
+                        )
+                    ),
+                    timeout=300.0
+                )
+                supp_text = supp_resp.text.strip() if supp_resp.text else ""
+            elif openrouter_key:
+                async with httpx.AsyncClient() as client_or:
+                    or_resp = await client_or.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {openrouter_key}"},
+                        json={
+                            "model": "openai/gpt-4o-mini",
+                            "response_format": { "type": "json_schema", "json_schema": { "name": "upsc_articles", "schema": RAW_UPSC_SCHEMA_DICT } },
+                            "max_tokens": 16384,
+                            "messages": [
+                                {"role": "system", "content": "You are a top-tier UPSC Civil Services Examiner. Return a JSON object with a 'results' array."},
+                                {"role": "user", "content": f"{supp_prompt}\n\nTEXT:\n{synthesis_payload}"}
+                            ]
+                        },
+                        timeout=300.0
+                    )
+                    if or_resp.status_code == 200:
+                        or_data = or_resp.json()
+                        supp_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+
+            if supp_text:
+                if supp_text.startswith("```"):
+                    supp_text = re.sub(r'^```(?:json)?\s*', '', supp_text, flags=re.IGNORECASE)
+                    supp_text = re.sub(r'\s*```$', '', supp_text).strip()
+                try:
+                    supp_parsed = json.loads(supp_text)
+                except Exception:
+                    import json_repair
+                    supp_parsed = json_repair.loads(supp_text)
+
+                supp_items = supp_parsed.get("results", []) if isinstance(supp_parsed, dict) else (supp_parsed if isinstance(supp_parsed, list) else [])
+                for item in supp_items:
+                    art = sanitize_article(item)
+                    if art:
+                        norm = art["title"].lower().strip()
+                        if norm not in seen_titles:
+                            valid_results.append(art)
+                            seen_titles.add(norm)
+                print(f"[Newspaper Extractor] After supplemental extraction, total valid topics: {len(valid_results)}")
+        except Exception as supp_err:
+            print(f"[Supplemental Extraction Warning] {supp_err}")
+
+    return {"results": valid_results}
 
 
 # --- CLOUD VAULT PDF SUBJECT SEGREGATION ENGINE ---

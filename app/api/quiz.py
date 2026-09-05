@@ -27,6 +27,8 @@ def normalize_and_validate_question(q: dict) -> Optional[dict]:
         return None
     
     q_text = str(q.get("questionText") or q.get("question") or q.get("text") or "").strip()
+    # Strip any redundant question numbering prefixes (e.g. "Question #41.", "Question 1:", "Q1.", "41.")
+    q_text = re.sub(r'^(?:Question\s*(?:#|\d+|no\.?)*[:.\s-]*|Q\.?\s*\d+[:.\s-]*|\d+[:.)-]\s*)+', '', q_text, flags=re.IGNORECASE).strip()
     if not q_text or len(q_text) < 10:
         return None
         
