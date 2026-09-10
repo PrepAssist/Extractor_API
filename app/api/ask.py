@@ -22,7 +22,7 @@ async def ask_ai(body: Question):
         tenant_id="demo",
         user_id="demo",
         session_id="demo",
-        namespace="default"
+        namespace="demo"
     )
 
     return result.model_dump() if hasattr(result, "model_dump") else result.dict()

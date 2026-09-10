@@ -82,7 +82,7 @@ Please provide a comprehensive evaluation in the following JSON format (respond 
 
     if req.imageBase64:
         import base64
-        update_job_progress(req.jobId, 50, "Uploading image to Vision AI...")
+        update_job_progress(req.jobId, 50, "Processing answer copy for Vision AI...")
         try:
             if "," in req.imageBase64:
                 b64_data = req.imageBase64.split(",")[1]
@@ -90,12 +90,40 @@ Please provide a comprehensive evaluation in the following JSON format (respond 
                 b64_data = req.imageBase64
             image_bytes = base64.b64decode(b64_data)
         except Exception as e:
-            update_job_progress(req.jobId, 0, f"Image decoding failed: {str(e)}")
-            raise HTTPException(status_code=400, detail="Invalid base64 image format.")
+            update_job_progress(req.jobId, 0, f"File decoding failed: {str(e)}")
+            raise HTTPException(status_code=400, detail="Invalid base64 file format.")
         
-        contents.append(
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"}}
-        )
+        # Check if the uploaded file is a PDF
+        if image_bytes.startswith(b"%PDF"):
+            try:
+                import pymupdf
+                doc = pymupdf.open(stream=image_bytes, filetype="pdf")
+                extracted_pages_text = []
+                max_pages = min(len(doc), 8)
+                for page_num in range(max_pages):
+                    page = doc[page_num]
+                    txt = page.get_text()
+                    if txt.strip():
+                        extracted_pages_text.append(f"--- Page {page_num + 1} Text ---\n{txt.strip()}")
+                    pix = page.get_pixmap(dpi=150)
+                    page_jpeg = pix.tobytes("jpeg")
+                    page_b64 = base64.b64encode(page_jpeg).decode("utf-8")
+                    contents.append(
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{page_b64}"}}
+                    )
+                if extracted_pages_text:
+                    contents.append({
+                        "type": "text",
+                        "text": "Extracted text from uploaded PDF:\n" + "\n\n".join(extracted_pages_text)
+                    })
+            except Exception as pdf_err:
+                update_job_progress(req.jobId, 0, f"PDF page conversion failed: {str(pdf_err)}")
+                raise HTTPException(status_code=400, detail=f"Failed to process PDF answer sheet: {str(pdf_err)}")
+        else:
+            # Standard image (PNG / JPEG / WebP)
+            contents.append(
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"}}
+            )
     else:
         update_job_progress(req.jobId, 50, "Passing text to Assessment Engine...")
 

@@ -1,0 +1,17 @@
+.gcloudignore
+.git
+.gitignore
+
+.venv/
+venv/
+test_env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.DS_Store
+
+*.log
+uploads/
+website_python_extractor_backup/

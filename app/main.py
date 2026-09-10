@@ -11,12 +11,33 @@ if _env_path.exists():
 else:
     load_dotenv()
 
+import asyncio
+from contextlib import asynccontextmanager
+
+from app.jobs.scheduler import scheduler
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    scheduler_task = asyncio.create_task(scheduler.start())
+
+    try:
+        yield
+    finally:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
+
+
 app = FastAPI(
     title="PrepAssist Extractor",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan
 )
 
-from app.api import upload, ask, chat, evaluate, extract, quiz, xray
+from app.api import upload, ask, chat, evaluate, extract, quiz, xray, jobs, documents
 
 from fastapi.responses import JSONResponse
 from fastapi import Request
@@ -43,6 +64,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 from app.api import extract_advanced
 
 app.include_router(upload.router, prefix="/api")
+app.include_router(jobs.router, prefix="/api")
+app.include_router(documents.router, prefix="/api")
 app.include_router(ask.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(evaluate.router, prefix="/api")

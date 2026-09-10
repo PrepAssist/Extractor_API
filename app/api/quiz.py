@@ -685,7 +685,7 @@ async def process_pdf(
     if cached_quiz and cached_quiz.get("questions") and len(cached_quiz["questions"]) >= TARGET_QUESTIONS:
         cached_questions = cached_quiz["questions"][:TARGET_QUESTIONS]
         print(f"[GLOBAL SERVER CACHE HIT] Returned exactly {len(cached_questions)} questions instantly for hash {file_hash[:10]}!")
-        update_job_progress(job_id, 100, f"Loaded exactly {len(cached_questions)} questions from Server Cache instantly!", state="Completed")
+        update_job_progress(job_id, 100, "Questions ready!", state="Completed")
         return {"results": cached_questions}
 
     # Check if Markdown text is already cached
@@ -696,7 +696,7 @@ async def process_pdf(
     else:
         # Extract text as clean, structured Markdown
         print("Opening PDF with PyMuPDF...")
-        update_job_progress(job_id, 30, "Extracting and structuring exam text into Markdown...")
+        update_job_progress(job_id, 30, "Reading exam document...")
         try:
             doc = fitz.open(stream=pdf_bytes, filetype="pdf")
             native_text = "".join(page.get_text() + chr(10) for page in doc)
@@ -718,17 +718,17 @@ async def process_pdf(
 
     if not text_content.strip():
         print("ERROR: Extracted text is empty.")
-        update_job_progress(job_id, 0, "PDF has no extractable text")
+        update_job_progress(job_id, 0, "Document has no readable text")
         raise HTTPException(status_code=400, detail="PDF has no extractable text. Please provide a text-based PDF.")
 
     api_key = get_gemini_api_key()
     if not api_key:
         print("ERROR: 500: Google API key not found in environment")
-        update_job_progress(job_id, 0, "API Key Missing")
+        update_job_progress(job_id, 0, "Service unavailable")
         raise HTTPException(status_code=500, detail="Google API key not found in environment")
         
     client = genai.Client(api_key=api_key)
-    update_job_progress(job_id, 40, "Partitioning exam document and generating exactly 100 questions...")
+    update_job_progress(job_id, 40, "Generating Prelims practice questions & solutions...")
 
     try:
         print(f"Targeting EXACTLY {TARGET_QUESTIONS} questions from exam paper...")

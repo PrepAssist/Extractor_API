@@ -15,9 +15,10 @@ async def health():
 
     # 1. Check Pinecone
     try:
-        if retrieval_service.index:
+        index = retrieval_service._get_index()
+        if index:
             # Run a lightweight ping check
-            retrieval_service.index.describe_index_stats()
+            index.describe_index_stats()
             pinecone_status = "ok"
         else:
             pinecone_status = "not_configured"
@@ -28,9 +29,10 @@ async def health():
 
     # 2. Check Gemini
     try:
-        if embedding_service.client:
-            # Quick list models call
-            embedding_service.client.models.list_models()
+        client = embedding_service._get_client()
+        if client:
+            # Quick get model check
+            client.models.get(model="models/gemini-2.5-flash")
             gemini_status = "ok"
         else:
             gemini_status = "not_configured"

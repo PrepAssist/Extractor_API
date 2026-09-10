@@ -23,7 +23,7 @@ def process(markdown, document_id):
     splits = text_splitter.split_documents(md_header_splits)
     
     chunks = []
-    for split in splits:
+    for idx, split in enumerate(splits):
         text = split.page_content
         metadata = split.metadata
         
@@ -37,7 +37,7 @@ def process(markdown, document_id):
             heading = metadata["Header 3"]
             
         chunks.append({
-            "chunk_id": str(uuid.uuid4()),
+            "chunk_id": f"{document_id}_chunk_{idx}",
             "document_id": document_id,
             "heading": heading,
             "page": 0,

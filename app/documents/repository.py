@@ -16,7 +16,7 @@ class DocumentRepository:
 
     @staticmethod
     def update(doc_id, data):
-        DocumentRepository.document(doc_id).update(data)
+        DocumentRepository.document(doc_id).set(data, merge=True)
 
     @staticmethod
     def delete(doc_id):
