@@ -539,18 +539,23 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     if not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="File must be a PDF")
 
-    update_job_progress(job_id, 5, "Uploading and reading PDF...", state="Queued")
+    update_job_progress(job_id, 5, "Reading document...", state="Queued")
     buffer = await pdf.read()
 
     # 1. Check if the ENTIRE split result is already cached (instant skip!)
     cached_split = await get_pdf_cache(buffer, 'ai_split')
     if cached_split:
         print("[PDF-SPLIT CACHE HIT] Entire split response found!")
-        update_job_progress(job_id, 100, "Loaded fully formatted notes from Server Cache instantly!", state="Completed", chunks=cached_split)
+        update_job_progress(job_id, 100, "Notes ready!", state="Completed", chunks=cached_split)
         asyncio.create_task(cleanup_job(job_id))
-        return {"chunks": cached_split}
+        splits_list = [{"subject": k, "content": v} for k, v in cached_split.items()] if isinstance(cached_split, dict) else cached_split
+        return {
+            "success": True,
+            "chunks": cached_split,
+            "splits": splits_list
+        }
 
-    update_job_progress(job_id, 10, "Extracting raw text from PDF...", state="Extracting")
+    update_job_progress(job_id, 10, "Analyzing document content...", state="Extracting")
     extracted_text = await get_pdf_cache(buffer, 'raw_text')
     
     if not extracted_text:
@@ -605,7 +610,7 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
                 res = {}
             completed_chunks += 1
             pct = 15 + int((completed_chunks / total_chunks) * 75)
-            update_job_progress(job_id, pct, f"Processing subject categories... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
+            update_job_progress(job_id, pct, f"Organizing syllabus topics... ({completed_chunks}/{total_chunks} done)", state="Formatting")
             print(f"  Split PDF Chunk {completed_chunks}/{total_chunks} done → {pct}%")
             return res
 
@@ -651,16 +656,19 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
             print("PDF Split produced empty subject dict; placing document text into General Studies fallback.")
             merged_chunks = {"General Studies": extracted_text[:100_000]}
         else:
-            update_job_progress(job_id, 0, "AI could not extract subject categories from this document.", state="Failed")
+            update_job_progress(job_id, 0, "Could not extract subject categories from this document.", state="Failed")
             raise HTTPException(status_code=400, detail="AI failed to extract any relevant subject categories from the document.")
 
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", chunks=merged_chunks)
+    update_job_progress(job_id, 100, "Notes ready!", state="Completed", chunks=merged_chunks)
     asyncio.create_task(cleanup_job(job_id))
     try:
         await set_pdf_cache(buffer, 'ai_split', merged_chunks)
-    except Exception as cache_err:
-        print(f"[PDF-SPLIT CACHE WRITE ERROR] {cache_err}")
-    return {"chunks": merged_chunks}
+    splits_list = [{"subject": k, "content": v} for k, v in merged_chunks.items()]
+    return {
+        "success": True,
+        "chunks": merged_chunks,
+        "splits": splits_list
+    }
 
 
 async def process_single_pdf_chunk(chunk_text: str, index: int, api_key: str):
@@ -731,7 +739,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         except Exception as e:
             print(f"[Idempotency Check Error] {e}")
             
-    update_job_progress(job_id, 10, "Initializing and caching document...", state="Queued")
+    update_job_progress(job_id, 10, "Preparing study notes...", state="Queued")
     buffer = await pdf.read()
     
     # 1. Check if ENTIRE formatted notes are already cached (instant skip)
@@ -739,7 +747,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     if cached_ai:
         print("[PDF CACHE HIT] Entire AI-formatted notes found!")
         ai_title = derive_ai_note_title(pdf.filename, cached_ai)
-        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai, extracted_title=ai_title)
+        update_job_progress(job_id, 100, "Notes ready!", state="Completed", extracted_text=cached_ai, extracted_title=ai_title)
         complete_note_extraction(note_id, cached_ai, title=ai_title)
         asyncio.create_task(cleanup_job(job_id))
         return {"text": cached_ai, "title": ai_title}
@@ -774,7 +782,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         except Exception as e:
             print(f"[Firestore Warning] Could not create metadata: {e}")
 
-    update_job_progress(job_id, 30, "Extracting raw text using OCR pipeline...", state="Extracting")
+    update_job_progress(job_id, 30, "Reading document text...", state="Extracting")
     try:
         extracted_text = await asyncio.to_thread(extract_raw_text, buffer)
         if not extracted_text or len(extracted_text.strip()) < 50:
@@ -806,7 +814,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
     text_chunks = chunk_text_by_boundary(extracted_text, CHUNK_SIZE)
     print(f"Single PDF size: {len(buffer)} bytes (~{total_len} chars) -> dynamically split into {len(text_chunks)} boundary-safe parallel chunks (0% text lost).")
 
-    update_job_progress(job_id, 60, "AI is structuring notes in parallel...", state="Formatting")
+    update_job_progress(job_id, 60, "Structuring key UPSC concepts...", state="Formatting")
 
     completed_chunks = 0
     total_chunks = len(text_chunks)
@@ -818,7 +826,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
             res = await process_single_pdf_chunk(chunk, index, key)
             completed_chunks += 1
             pct = 60 + int((completed_chunks / total_chunks) * 35)
-            update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
+            update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} done)", state="Formatting")
             return res
 
     print(f"Processing {total_chunks} chunks with bounded concurrency (10 max) for Single PDF...")
@@ -845,7 +853,7 @@ async def extract_pdf_general(pdf: UploadFile = File(...), job_id: Optional[str]
         response_text = "\n\n---\n\n".join([r for r in formatted_results if len(r) > 10])
 
     ai_generated_title = derive_ai_note_title(pdf.filename, response_text)
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text, extracted_title=ai_generated_title)
+    update_job_progress(job_id, 100, "Notes ready!", state="Completed", extracted_text=response_text, extracted_title=ai_generated_title)
     complete_note_extraction(note_id, response_text, title=ai_generated_title)
     await set_pdf_cache(buffer, 'ai_general', response_text)
     asyncio.create_task(cleanup_job(job_id))
@@ -873,7 +881,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
         except Exception as e:
             print(f"[Idempotency Check Error] {e}")
             
-    update_job_progress(job_id, 10, "Initializing and caching document...", state="Queued")
+    update_job_progress(job_id, 10, "Preparing study notes...", state="Queued")
     buffer = await document.read()
     
     # 1. Check if ENTIRE formatted notes are already cached (instant skip)
@@ -881,7 +889,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
     if cached_ai:
         print("[DOCX CACHE HIT] Entire AI-formatted notes found!")
         ai_title = derive_ai_note_title(document.filename, cached_ai)
-        update_job_progress(job_id, 100, "Loaded formatted notes from Server Cache instantly!", state="Completed", extracted_text=cached_ai, extracted_title=ai_title)
+        update_job_progress(job_id, 100, "Notes ready!", state="Completed", extracted_text=cached_ai, extracted_title=ai_title)
         complete_note_extraction(note_id, cached_ai, title=ai_title)
         asyncio.create_task(cleanup_job(job_id))
         return {"text": cached_ai, "title": ai_title}
@@ -916,7 +924,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
         except Exception as e:
             print(f"[Firestore Warning] Could not create metadata: {e}")
 
-    update_job_progress(job_id, 30, "Extracting raw text using Mammoth...", state="Extracting")
+    update_job_progress(job_id, 30, "Reading document text...", state="Extracting")
     try:
         extracted_text = await asyncio.to_thread(extract_raw_docx_text, buffer)
         if not extracted_text or len(extracted_text.strip()) < 50:
@@ -944,7 +952,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
     text_chunks = [extracted_text[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE] for i in range(num_chunks)]
     print(f"DOCX size: {len(buffer)} bytes (~{len(extracted_text)} chars) -> dynamically split into {len(text_chunks)} parallel chunks (0% text lost).")
 
-    update_job_progress(job_id, 60, "AI is structuring notes in parallel...", state="Formatting")
+    update_job_progress(job_id, 60, "Structuring key UPSC concepts...", state="Formatting")
 
     completed_chunks = 0
     total_chunks = len(text_chunks)
@@ -954,7 +962,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
         res = await process_single_pdf_chunk(chunk, index, key)
         completed_chunks += 1
         pct = 60 + int((completed_chunks / total_chunks) * 35)
-        update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} sections done)", state="Formatting")
+        update_job_progress(job_id, pct, f"Formatting notes... ({completed_chunks}/{total_chunks} done)", state="Formatting")
         return res
 
     print(f"Processing {total_chunks} chunks in parallel for DOCX...")
@@ -981,7 +989,7 @@ async def extract_docx_general(document: UploadFile = File(...), job_id: Optiona
         response_text = "\n\n---\n\n".join([r for r in formatted_results if len(r) > 10])
 
     ai_generated_title = derive_ai_note_title(document.filename, response_text)
-    update_job_progress(job_id, 100, "Extraction complete!", state="Completed", extracted_text=response_text, extracted_title=ai_generated_title)
+    update_job_progress(job_id, 100, "Notes ready!", state="Completed", extracted_text=response_text, extracted_title=ai_generated_title)
     complete_note_extraction(note_id, response_text, title=ai_generated_title)
     await set_pdf_cache(buffer, 'ai_general', response_text)
     asyncio.create_task(cleanup_job(job_id))
@@ -1127,16 +1135,18 @@ def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 10) -> str:
             # Front page + smart sample across middle editorial, national, economy & world band (25% to 80%)
             selected = [0]
             mid_start = max(1, int(total_p * 0.25))
-            mid_end = min(total_p - 1, int(total_p * 0.80))
+            mid_end = max(mid_start, min(total_p - 1, int(total_p * 0.80)))
             cand = list(range(mid_start, mid_end + 1))
-            indices = [cand[int(i)] for i in np.linspace(0, len(cand) - 1, max_pages - 1)]
-            selected.extend(indices)
+            if cand:
+                sample_count = min(len(cand), max_pages - 1)
+                indices = [cand[int(i)] for i in np.linspace(0, len(cand) - 1, sample_count)]
+                selected.extend(indices)
             page_indices = sorted(list(set(selected)))
 
         print(f"[Newspaper OCR Fallback] Processing {len(page_indices)} high-yield pages (indices: {page_indices}) out of {total_p} total pages...")
         for page_num in page_indices:
             page = doc[page_num]
-            pix = page.get_pixmap(dpi=90)
+            pix = page.get_pixmap(dpi=120)
             img_bytes = pix.tobytes("jpg")
             result, _ = _ocr_engine_instance(img_bytes)
             if result:

@@ -6,7 +6,7 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 
 from app.services.retrieval_service import RetrievalService
-from app.api.vectorize import generate_upsc_identity
+from app.services.embedding_service import embedding_service
 from app.services.llm_service import llm_service
 from app.services.models import GenerationRequest, LLMModel
 
@@ -44,8 +44,8 @@ class LangChainRAGPipeline:
         return "\n\n---\n\n".join(formatted)
 
     async def execute(self, query: str, subject: Optional[str] = None, top_k: int = 5) -> Dict[str, Any]:
-        # 1. Generate query vector embedding
-        query_vector = await generate_upsc_identity(query)
+        # 1. Generate query vector embedding (768 dimensions)
+        query_vector = embedding_service.embed_rag(query)
 
         # 2. Retrieve matches via Pinecone vector service
         matches = retrieval_service.search(query_vector, top_k=top_k, subject=subject)

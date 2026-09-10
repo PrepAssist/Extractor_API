@@ -8,6 +8,8 @@ from app.auth.guards import require_permission
 from app.auth.scopes import Scope
 from app.documents.upload import register_upload
 from app.documents.storage import upload_blob
+from app.documents.status import update_status
+from app.documents.validators import validate_upload_metadata, ALLOWED_TYPES, MAX_SIZE
 from app.tenancy.storage import upload_path
 from app.tenancy.jobs import create_job_payload
 from app.jobs.queue import publish
@@ -18,35 +20,29 @@ router = APIRouter(prefix="/upload", tags=["Upload"])
 UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
 
-ALLOWED_TYPES = {
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-    "image/png",
-    "image/jpeg",
-    "image/jpg",
-    "image/webp",
-}
+MAX_FILE_SIZE = MAX_SIZE  # 100MB
 
-MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB
-
+@router.post("")
 @router.post("/")
 async def upload_file(
     file: UploadFile = File(...),
     user = Depends(require_permission(Scope.DOCUMENT_WRITE))
 ):
     import traceback
+    filepath = None
+    document_id = None
     try:
-        if file.content_type not in ALLOWED_TYPES:
-            raise HTTPException(status_code=400, detail="Unsupported file type.")
-
         contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=400, detail="File exceeds 100MB limit.")
+
+        # Validate file metadata before processing
+        try:
+            validate_upload_metadata(file.filename, file.content_type, len(contents))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
 
         file_id = str(uuid.uuid4())
         safe_filename = file.filename or "uploaded_file.pdf"
-        extension = Path(safe_filename).suffix or ".pdf"
+        extension = Path(safe_filename).suffix.lower() or ".pdf"
         filename = f"{file_id}{extension}"
         filepath = UPLOAD_DIR / filename
 
@@ -56,7 +52,7 @@ async def upload_file(
         # 1. Tenancy-scoped storage path
         destination = upload_path(filename)
 
-        # 2. Register Document in Firestore
+        # 2. Register Document in Firestore (status: uploading)
         document_id = await register_upload(
             user,
             file.filename,
@@ -90,7 +86,24 @@ async def upload_file(
             "documentId": document_id,
             "jobId": job_id
         }
+    except HTTPException:
+        if filepath and filepath.exists():
+            try:
+                filepath.unlink()
+            except Exception:
+                pass
+        raise
     except Exception as e:
+        if filepath and filepath.exists():
+            try:
+                filepath.unlink()
+            except Exception:
+                pass
+        if document_id:
+            try:
+                update_status(document_id, "failed", error=str(e), stage="uploading")
+            except Exception:
+                pass
         error_trace = traceback.format_exc()
         print("CRASH:", error_trace)
         raise HTTPException(status_code=500, detail=str(e) + " | " + error_trace)

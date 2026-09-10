@@ -365,8 +365,6 @@ class GenerateNotesRequest(BaseModel):
 @router.post("/merge-updates")
 async def merge_updates(req: MergeUpdatesRequest):
     try:
-        import markdown
-
         if not req.existingContent or not req.updates:
             raise HTTPException(status_code=400, detail="Missing required notes or updates array.")
 
@@ -375,9 +373,17 @@ async def merge_updates(req: MergeUpdatesRequest):
             updates=req.updates
         )
 
-        merged_text_html = markdown.markdown(merged_markdown, extensions=['extra', 'nl2br'])
+        try:
+            import markdown
+            merged_text_html = markdown.markdown(merged_markdown, extensions=['extra', 'nl2br'])
+        except Exception as md_err:
+            print(f"[Notes Merge] Markdown library conversion warning: {md_err}")
+            merged_text_html = merged_markdown
+
         return {"mergedText": merged_text_html}
 
+    except HTTPException:
+        raise
     except Exception as e:
         print("LangChain Notes Merge Pipeline Crash:", e)
         raise HTTPException(status_code=500, detail=str(e))

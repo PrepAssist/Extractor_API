@@ -26,7 +26,7 @@ class XRayWorkflow:
         
         # 2. Retrieval Service (Fetch Top 20)
         t_pinecone_start = time.perf_counter()
-        raw_matches = await asyncio.to_thread(retrieval_service.search, vector, top_k=20, subject=subject)
+        raw_matches = await asyncio.to_thread(retrieval_service.search_xray, vector, top_k=20, subject=subject)
         t_pinecone = (time.perf_counter() - t_pinecone_start) * 1000
         print(f"[X-Ray Workflow] Phase 2: Pinecone retrieval returned {len(raw_matches)} raw matches in {t_pinecone:.2f} ms.")
         

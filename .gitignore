@@ -5,8 +5,12 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 firebase-service-account.json
+mumbai-env.yaml
+.venv/
 uploads/
 *.jpg
 *.pdf
+*.log
 *output*.json
+test_100_questions.json
 app/cache_storage/

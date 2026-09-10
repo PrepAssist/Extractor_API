@@ -1,64 +1,93 @@
+from pathlib import Path
+import traceback
 from app.parsers.pdf.parser import extract_pdf
 from app.chunking.pipeline import process as chunk_pipeline
 from app.embeddings.pipeline import process as embedding_pipeline
 from app.pinecone.pipeline import process as pinecone_pipeline
 from app.documents.status import update_status
 from app.documents.metadata import update_metadata
+from app.documents.validators import validate_file_content
+from app.observability.logger import logger
 
-async def process_document(payload):
+
+async def process_document(payload, job_id=None):
     document_id = payload["document_id"]
     local_path = payload["local_path"]
     tenant_id = payload["tenantId"]
-    
-    # 1. Update Status to PROCESSING
-    update_status(document_id, "processing")
-    
-    # 2. Extract Text based on file extension
-    from pathlib import Path
+    user_id = payload.get("userId", "default")
     ext = Path(local_path).suffix.lower()
-    
-    if ext == ".pdf":
-        document = extract_pdf(local_path)
-    elif ext in [".txt", ".md"]:
-        from app.parsers.txt import extract_txt
-        document = extract_txt(local_path)
-    elif ext in [".doc", ".docx"]:
-        from app.parsers.docx import extract_docx
-        document = extract_docx(local_path)
-    elif ext in [".png", ".jpg", ".jpeg", ".webp"]:
-        from app.parsers.image import extract_image
-        document = extract_image(local_path)
-    else:
-        raise ValueError(f"Unsupported file extension for extraction: {ext}")
-    
-    # 3. Update Status to INDEXING
-    update_status(document_id, "indexing")
-    
-    # 4. Chunking
-    chunks = chunk_pipeline(document.get("markdown", ""), document_id)
-    
-    # 5. Embeddings
-    embeddings = embedding_pipeline(chunks)
-    
-    # 6. Tenant Context Restoration
-    from app.tenancy.context import set_context
-    from app.tenancy.models import TenantContext
-    set_context(TenantContext(
-        tenant_id=tenant_id,
-        user_id=payload["userId"],
-        role="system",
-        namespace=f"tenant-{tenant_id}"
-    ))
-    
-    # 7. Pinecone Upsert
-    from app.tenancy.pinecone import namespace
-    pinecone_pipeline(
-        embeddings,
-        namespace=namespace()
-    )
-    
-    # 8. Update Metadata and Status to READY
-    update_metadata(document_id, pages=1, chunks=len(chunks))
-    update_status(document_id, "ready")
-    
-    return True
+
+    current_stage = "processing"
+    try:
+        # 1. Update Status to PROCESSING
+        update_status(document_id, "processing", stage=current_stage)
+
+        # 2. Validate file integrity and size before expensive parsing/embedding
+        validate_file_content(local_path, ext)
+
+        # 3. Extract Text based on file extension
+        if ext == ".pdf":
+            document = extract_pdf(local_path, skip_ingestion=True)
+        elif ext in [".txt", ".md"]:
+            from app.parsers.txt import extract_txt
+            document = extract_txt(local_path)
+        elif ext in [".doc", ".docx"]:
+            from app.parsers.docx import extract_docx
+            document = extract_docx(local_path)
+        elif ext in [".png", ".jpg", ".jpeg", ".webp"]:
+            from app.parsers.image import extract_image
+            document = extract_image(local_path)
+        else:
+            raise ValueError(f"Unsupported file extension for extraction: {ext}")
+
+        # 4. Update Status to INDEXING
+        current_stage = "indexing"
+        update_status(document_id, "indexing", stage=current_stage)
+
+        # 5. Chunking
+        markdown_content = document.get("markdown", "") or document.get("plain_text", "")
+        chunks = chunk_pipeline(markdown_content, document_id)
+
+        # 6. Embeddings (safe for zero chunks, partial failures)
+        embeddings = embedding_pipeline(chunks)
+
+        # 7. Tenant Context Restoration
+        from app.tenancy.context import set_context
+        from app.tenancy.models import TenantContext
+        set_context(TenantContext(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            role="system",
+            namespace=f"tenant-{tenant_id}"
+        ))
+
+        # 8. Pinecone Upsert (idempotent, safe for zero chunks / duplicates)
+        from app.tenancy.pinecone import namespace
+        pinecone_pipeline(
+            embeddings,
+            namespace=namespace()
+        )
+
+        # 9. Update Metadata and Status to READY
+        pages = document.get("pages", 1) or 1
+        update_metadata(document_id, pages=pages, chunks=len(chunks))
+        current_stage = "ready"
+        update_status(document_id, "ready", stage=current_stage)
+
+        logger.info(f"Document {document_id} successfully indexed with {len(chunks)} chunk(s).")
+        return True
+
+    except Exception as e:
+        error_msg = str(e)
+        tb = traceback.format_exc()
+        # Attach stage and diagnostic info to exception so worker can log and persist
+        setattr(e, "stage", current_stage)
+        setattr(e, "diagnostic", {
+            "document_id": document_id,
+            "job_id": job_id,
+            "file_type": ext,
+            "stage": current_stage,
+            "error": error_msg,
+            "traceback": tb
+        })
+        raise e
