@@ -33,6 +33,35 @@ class EmbeddingService:
             print(f"[EmbeddingService] Warning: Vector embedding failed ({e}). Using zero-vector fallback.")
             return [0.0] * (dimensionality or 768)
 
+    def embed_batch(self, queries: List[str], model_name: Optional[str] = None, dimensionality: int = 768) -> List[List[float]]:
+        """
+        Calls Gemini to get vector embeddings for multiple texts in a single batch request.
+        """
+        if not queries:
+            return []
+        if model_name is None:
+            model_name = settings.RAG_EMBEDDING_MODEL
+        try:
+            client = self._get_client()
+            response = client.models.embed_content(
+                model=model_name,
+                contents=queries,
+                config=types.EmbedContentConfig(output_dimensionality=dimensionality)
+            )
+            return [e.values for e in response.embeddings]
+        except Exception as e:
+            print(f"[EmbeddingService] Warning: Batch embedding failed ({e}). Falling back to individual.")
+            results = []
+            for q in queries:
+                results.append(self.embed(q, model_name=model_name, dimensionality=dimensionality))
+            return results
+
+    def embed_batch_rag(self, queries: List[str]) -> List[List[float]]:
+        """
+        Batch embedding for User RAG index (768 dimensions).
+        """
+        return self.embed_batch(queries, model_name=settings.RAG_EMBEDDING_MODEL, dimensionality=settings.RAG_DIMENSION)
+
     def embed_rag(self, query: str) -> List[float]:
         """
         Generates embedding for the User RAG index (768 dimensions).

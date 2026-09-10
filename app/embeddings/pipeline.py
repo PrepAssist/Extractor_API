@@ -14,20 +14,27 @@ def process(chunks):
     batches = create_batches(chunks)
 
     for batch in batches:
+        valid_chunks = []
         for chunk in batch:
             if not validate_chunk(chunk):
                 continue
-
             chunk_id = chunk.get("chunk_id")
             if not chunk_id or chunk_id in seen_ids:
                 continue
+            valid_chunks.append(chunk)
 
-            try:
-                vector = embedding_service.embed_rag(chunk["text"])
-            except Exception as e:
-                logger.warning(f"Embedding failed for chunk {chunk_id}: {e}")
-                continue
+        if not valid_chunks:
+            continue
 
+        texts = [c["text"] for c in valid_chunks]
+        try:
+            batch_vectors = embedding_service.embed_batch_rag(texts)
+        except Exception as e:
+            logger.warning(f"Batch embedding failed: {e}")
+            batch_vectors = [[0.0] * settings.RAG_DIMENSION for _ in texts]
+
+        for chunk, vector in zip(valid_chunks, batch_vectors):
+            chunk_id = chunk.get("chunk_id")
             # Validate vector dimensions and non-empty
             if not vector or not isinstance(vector, (list, tuple)):
                 logger.warning(f"Invalid embedding returned for chunk {chunk_id}, skipping.")

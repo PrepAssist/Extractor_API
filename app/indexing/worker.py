@@ -10,6 +10,8 @@ from app.documents.validators import validate_file_content
 from app.observability.logger import logger
 
 
+import asyncio
+
 async def process_document(payload, job_id=None):
     document_id = payload["document_id"]
     local_path = payload["local_path"]
@@ -26,19 +28,22 @@ async def process_document(payload, job_id=None):
         validate_file_content(local_path, ext)
 
         # 3. Extract Text based on file extension
-        if ext == ".pdf":
-            document = extract_pdf(local_path, skip_ingestion=True)
-        elif ext in [".txt", ".md"]:
-            from app.parsers.txt import extract_txt
-            document = extract_txt(local_path)
-        elif ext in [".doc", ".docx"]:
-            from app.parsers.docx import extract_docx
-            document = extract_docx(local_path)
-        elif ext in [".png", ".jpg", ".jpeg", ".webp"]:
-            from app.parsers.image import extract_image
-            document = extract_image(local_path)
-        else:
-            raise ValueError(f"Unsupported file extension for extraction: {ext}")
+        def _extract():
+            if ext == ".pdf":
+                return extract_pdf(local_path, skip_ingestion=True)
+            elif ext in [".txt", ".md"]:
+                from app.parsers.txt import extract_txt
+                return extract_txt(local_path)
+            elif ext in [".doc", ".docx"]:
+                from app.parsers.docx import extract_docx
+                return extract_docx(local_path)
+            elif ext in [".png", ".jpg", ".jpeg", ".webp"]:
+                from app.parsers.image import extract_image
+                return extract_image(local_path)
+            else:
+                raise ValueError(f"Unsupported file extension for extraction: {ext}")
+
+        document = await asyncio.to_thread(_extract)
 
         # 4. Update Status to INDEXING
         current_stage = "indexing"
@@ -46,10 +51,10 @@ async def process_document(payload, job_id=None):
 
         # 5. Chunking
         markdown_content = document.get("markdown", "") or document.get("plain_text", "")
-        chunks = chunk_pipeline(markdown_content, document_id)
+        chunks = await asyncio.to_thread(chunk_pipeline, markdown_content, document_id)
 
         # 6. Embeddings (safe for zero chunks, partial failures)
-        embeddings = embedding_pipeline(chunks)
+        embeddings = await asyncio.to_thread(embedding_pipeline, chunks)
 
         # 7. Tenant Context Restoration
         from app.tenancy.context import set_context
@@ -63,7 +68,8 @@ async def process_document(payload, job_id=None):
 
         # 8. Pinecone Upsert (idempotent, safe for zero chunks / duplicates)
         from app.tenancy.pinecone import namespace
-        pinecone_pipeline(
+        await asyncio.to_thread(
+            pinecone_pipeline,
             embeddings,
             namespace=namespace()
         )

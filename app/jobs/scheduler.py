@@ -66,7 +66,7 @@ class Scheduler:
         while True:
             try:
                 job = await consume()
-                await execute(job)
+                asyncio.create_task(execute(job))
             except asyncio.CancelledError:
                 logger.info("Job Scheduler task cancelled, shutting down.")
                 raise
