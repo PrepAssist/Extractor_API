@@ -663,6 +663,8 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
     asyncio.create_task(cleanup_job(job_id))
     try:
         await set_pdf_cache(buffer, 'ai_split', merged_chunks)
+    except Exception as cache_err:
+        print(f"[PDF-SPLIT CACHE WRITE ERROR] {cache_err}")
     splits_list = [{"subject": k, "content": v} for k, v in merged_chunks.items()]
     return {
         "success": True,
