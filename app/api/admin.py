@@ -218,13 +218,46 @@ async def rag_sync_endpoint(req: RagSyncRequest):
             if d.get("id") and d.get("isStaged") is True and not str(d.get("title", "")).lower().startswith("[extracted]") and not str(d.get("title", "")).lower().startswith("[extracting]")
         )
         
-        # Process master notes (non-staged) that have not been processed in this sync session
-        all_master_notes = [
-            d for d in raw_docs
-            if not d.get("isStaged") 
-            and not d.get("disableUpdates") 
-            and d.get("lastRAGSyncSessionId") != session_id
-        ]
+        force_resync = getattr(req, "forceReSync", False) or getattr(req, "force", False) or False
+
+        if log_snap.exists or force_resync:
+            all_master_notes = [
+                d for d in raw_docs
+                if not d.get("isStaged") 
+                and not d.get("disableUpdates") 
+                and d.get("lastRAGSyncSessionId") != session_id
+            ]
+        else:
+            # Check for unsynced / modified notes needing initial RAG processing
+            all_master_notes = [
+                d for d in raw_docs
+                if not d.get("isStaged") 
+                and not d.get("disableUpdates") 
+                and (not d.get("lastRAGSyncDate") or (isinstance(d.get("updatedAt"), (int, float)) and d.get("updatedAt") > d.get("lastRAGSyncDate", 0)))
+                and d.get("lastRAGSyncSessionId") != session_id
+            ]
+
+        total_master_count = len([d for d in raw_docs if not d.get("isStaged") and not d.get("disableUpdates")])
+
+        if not all_master_notes and not log_snap.exists:
+            end_time = int(time.time() * 1000)
+            log_ref.update({
+                "status": "success",
+                "syncedCount": total_master_count,
+                "processedCount": total_master_count,
+                "endTime": end_time,
+                "durationMs": end_time - start_time
+            })
+            return {
+                "success": True,
+                "processed": 0,
+                "updated": 0,
+                "purged": 0,
+                "hasMore": False,
+                "totalEligible": 0,
+                "message": f"All {total_master_count} Notes Up to Date (0 Pending)"
+            }
+
         all_master_notes.sort(key=lambda x: 0 if str(x.get("id")).startswith("test_tracker") else 1)
 
         
@@ -240,7 +273,7 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                         db.collection("cloud_notes").document(doc.id).delete()
                         purge_count += 1
                         
-        batch_size = 5  # Production: browser-safe batch size
+        batch_size = getattr(req, "batchSize", 5) or 5
         
         # Lock total_eligible to the initial session total so the counter remains fixed (e.g. 14) as batches run
         if log_snap.exists and log_data.get("processedCount", 0) > 0:
@@ -277,13 +310,13 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                     except:
                         vector = None
                         
-                if vector and len(vector) != 768 and len(vector) != 3072: 
+                if vector and len(vector) != 3072: 
                     vector = None
                     
                 if not vector:
                     try:
                         embedder = EmbeddingService()
-                        vector = embedder.embed(text_to_embed, dimensionality=768)
+                        vector = embedder.embed(text_to_embed, dimensionality=3072)
                         if vector and any(v != 0 for v in vector):
                             db.collection("cloud_notes").document(note.get("id")).update({
                                 "embedding": json.dumps(vector)
@@ -463,18 +496,28 @@ async def rag_sync_endpoint(req: RagSyncRequest):
             if not isinstance(existing_updates, list):
                 existing_updates = []
                 
-            merged_updates = existing_updates + final_combined
+            clean_existing = []
+            for u in existing_updates:
+                u_title = str(u.get("title", "")).lower()
+                u_source = str(u.get("source", "")).lower()
+                u_type = u.get("type")
+                if "[community insight]" in u_title or "[global vault]" in u_title or u_source == "current_affairs_sync" or not u_type:
+                    continue
+                clean_existing.append(u)
+
+            merged_updates = final_combined + clean_existing
             unique_updates = []
             seen_ids = set()
             for u in merged_updates:
-                if u.get("id") not in seen_ids:
-                    seen_ids.add(u.get("id"))
+                u_id = u.get("id")
+                if u_id and u_id not in seen_ids:
+                    seen_ids.add(u_id)
                     unique_updates.append(u)
                     
             def is_raw_note_update(item):
                 source = str(item.get("source", "")).lower()
                 title = str(item.get("title", "")).lower()
-                return item.get("type") == "vault" or "raw notes" in source or "vault" in source or "[personal vault]" in title or "[vault data]" in title
+                return item.get("type") == "vault" or "raw notes" in source or "[personal vault]" in title
 
             raw_updates = [u for u in unique_updates if is_raw_note_update(u)][:3]
             news_updates = [u for u in unique_updates if not is_raw_note_update(u)][:3]
