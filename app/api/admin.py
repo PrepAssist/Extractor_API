@@ -220,7 +220,7 @@ async def rag_sync_endpoint(req: RagSyncRequest):
         
         force_resync = getattr(req, "forceReSync", False) or getattr(req, "force", False) or False
 
-        if log_snap.exists or force_resync:
+        if force_resync:
             all_master_notes = [
                 d for d in raw_docs
                 if not d.get("isStaged") 
@@ -228,18 +228,19 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                 and d.get("lastRAGSyncSessionId") != session_id
             ]
         else:
-            # Check for unsynced / modified notes needing initial RAG processing
+            # Check for notes needing initial RAG processing (excluding notes that ALREADY have pending updates as per notes-tracker-depth.md spec)
             all_master_notes = [
                 d for d in raw_docs
                 if not d.get("isStaged") 
                 and not d.get("disableUpdates") 
-                and (not d.get("lastRAGSyncDate") or (isinstance(d.get("updatedAt"), (int, float)) and d.get("updatedAt") > d.get("lastRAGSyncDate", 0)))
+                and not d.get("hasUpdates")
+                and len(d.get("updatesList", [])) == 0
                 and d.get("lastRAGSyncSessionId") != session_id
             ]
 
         total_master_count = len([d for d in raw_docs if not d.get("isStaged") and not d.get("disableUpdates")])
 
-        if not all_master_notes and not log_snap.exists:
+        if not all_master_notes:
             end_time = int(time.time() * 1000)
             log_ref.update({
                 "status": "success",
