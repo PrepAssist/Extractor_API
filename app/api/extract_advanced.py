@@ -1118,11 +1118,11 @@ RAW_UPSC_SCHEMA_DICT = {
 
 _ocr_engine_instance = None
 
-def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 10) -> str:
-    """Pillar 5: Zero-Cost Local OCR Fallback using PyMuPDF rendering & RapidOCR across broadsheet editorial and national news pages."""
+def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 6) -> str:
+    """Pillar 5: Zero-Cost Fast Parallel Local OCR Fallback using PyMuPDF rendering & RapidOCR across broadsheet editorial and national news pages."""
     global _ocr_engine_instance
-    import gc
     import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
     doc = fitz.open(stream=buffer, filetype="pdf")
     ocr_text = ""
     try:
@@ -1134,10 +1134,10 @@ def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 10) -> str:
         if total_p <= max_pages:
             page_indices = list(range(total_p))
         else:
-            # Front page + smart sample across middle editorial, national, economy & world band (25% to 80%)
+            # Front page + smart sample across middle editorial, national, economy & world band (20% to 75%)
             selected = [0]
-            mid_start = max(1, int(total_p * 0.25))
-            mid_end = max(mid_start, min(total_p - 1, int(total_p * 0.80)))
+            mid_start = max(1, int(total_p * 0.20))
+            mid_end = max(mid_start, min(total_p - 1, int(total_p * 0.75)))
             cand = list(range(mid_start, mid_end + 1))
             if cand:
                 sample_count = min(len(cand), max_pages - 1)
@@ -1145,16 +1145,25 @@ def extract_ocr_from_pdf_buffer(buffer: bytes, max_pages: int = 10) -> str:
                 selected.extend(indices)
             page_indices = sorted(list(set(selected)))
 
-        print(f"[Newspaper OCR Fallback] Processing {len(page_indices)} high-yield pages (indices: {page_indices}) out of {total_p} total pages...")
-        for page_num in page_indices:
-            page = doc[page_num]
-            pix = page.get_pixmap(dpi=120)
-            img_bytes = pix.tobytes("jpg")
-            result, _ = _ocr_engine_instance(img_bytes)
-            if result:
-                for line in result:
-                    ocr_text += line[1] + "\n"
-            gc.collect()
+        print(f"[Newspaper OCR Fallback] Processing {len(page_indices)} high-yield pages (indices: {page_indices}) out of {total_p} total pages in parallel...")
+        
+        def ocr_single_page(p_num: int) -> str:
+            try:
+                page = doc[p_num]
+                pix = page.get_pixmap(dpi=96)
+                img_bytes = pix.tobytes("jpg")
+                result, _ = _ocr_engine_instance(img_bytes)
+                if result:
+                    lines = [line[1] for line in result if line and len(line) > 1 and line[1]]
+                    return "\n".join(lines)
+            except Exception as pe:
+                print(f"[OCR Page {p_num} Warning] {pe}")
+            return ""
+
+        with ThreadPoolExecutor(max_workers=min(4, len(page_indices))) as executor:
+            page_texts = list(executor.map(ocr_single_page, page_indices))
+
+        ocr_text = "\n\n".join(t for t in page_texts if t.strip())
     except Exception as e:
         print(f"[Local OCR Fallback Warning] {e}")
     finally:
@@ -1181,7 +1190,7 @@ async def process_newspaper(req: NewspaperRequest):
         # Pillar 5: Zero-cost local OCR fallback for scanned PDFs
         if not extracted_text or len(extracted_text.strip()) < 50:
             print("[Pillar 5] No readable embedded text found in PDF. Engaging Zero-Cost Local RapidOCR Fallback across high-yield pages...")
-            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 10)
+            extracted_text = await asyncio.to_thread(extract_ocr_from_pdf_buffer, buffer, 6)
             
         if not extracted_text or len(extracted_text.strip()) < 50:
             raise HTTPException(status_code=400, detail="No readable text found in PDF even after OCR fallback.")
@@ -1192,7 +1201,7 @@ async def process_newspaper(req: NewspaperRequest):
 
     # 3. Pillar 1 & 2: Local Regex Noise Cleaner & UPSC Keyword Scorer
     cleaned_text = clean_newspaper_text(extracted_text)
-    filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=120000)
+    filtered_text = score_and_filter_upsc_content(cleaned_text, target_max_chars=70000)
 
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     openrouter_key = getattr(settings, "OPENROUTER_API_KEY", None) or os.environ.get("OPENROUTER_API_KEY")

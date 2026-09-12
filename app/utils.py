@@ -104,31 +104,36 @@ def clean_newspaper_text(raw_text: str) -> str:
     for pattern in NOISE_PATTERNS:
         cleaned = re.sub(pattern, " ", cleaned, flags=re.IGNORECASE | re.MULTILINE)
 
-    # Remove lines that are purely numbers, single characters, or stock/table listings
-    lines = cleaned.split("\n")
-    filtered_lines = []
-    
     date_pattern = re.compile(r'^(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)', re.IGNORECASE)
     number_pattern = re.compile(r'^[\d\s.,\-\/]+$')
-    
-    for line in lines:
-        trimmed = line.strip()
-        if len(trimmed) < 5:
-            continue
-        if number_pattern.match(trimmed):
-            continue
-        if date_pattern.match(trimmed):
-            continue
-        filtered_lines.append(line)
 
-    cleaned = "\n".join(filtered_lines)
+    # Split by paragraph blocks so paragraph separation is strictly preserved
+    paragraphs = re.split(r'\n\s*\n+', cleaned)
+    cleaned_paragraphs = []
 
+    for para in paragraphs:
+        lines = para.split("\n")
+        filtered_lines = []
+        for line in lines:
+            trimmed = line.strip()
+            if len(trimmed) < 4:
+                continue
+            if number_pattern.match(trimmed):
+                continue
+            if date_pattern.match(trimmed):
+                continue
+            filtered_lines.append(trimmed)
+
+        if filtered_lines:
+            para_text = " ".join(filtered_lines)
+            if len(para_text) > 40:
+                cleaned_paragraphs.append(para_text)
+
+    cleaned = "\n\n".join(cleaned_paragraphs)
     # Normalize excessive spaces and blank lines
     cleaned = re.sub(r'[ \t]+', ' ', cleaned)
     cleaned = re.sub(r'\n\s*\n\s*\n+', '\n\n', cleaned)
-    cleaned = cleaned.strip()
-
-    return cleaned
+    return cleaned.strip()
 
 def score_and_filter_upsc_content(cleaned_text: str, target_max_chars: int = 120000) -> str:
     if not cleaned_text:

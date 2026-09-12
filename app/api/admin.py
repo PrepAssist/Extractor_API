@@ -16,6 +16,7 @@ from app.firebase.firestore import db
 from pinecone import Pinecone
 from app.api.vectorize import generate_upsc_identity
 from app.config import settings
+from app.services.embedding_service import EmbeddingService
 
 router = APIRouter(tags=["admin"])
 
@@ -217,14 +218,12 @@ async def rag_sync_endpoint(req: RagSyncRequest):
             if d.get("id") and d.get("isStaged") is True and not str(d.get("title", "")).lower().startswith("[extracted]") and not str(d.get("title", "")).lower().startswith("[extracting]")
         )
         
-        # ONLY process notes that DO NOT ALREADY HAVE updates AND have NOT been processed yet in this trigger session
+        # Process master notes (non-staged) that have not been processed in this sync session
         all_master_notes = [
             d for d in raw_docs
             if not d.get("isStaged") 
             and not d.get("disableUpdates") 
-            and not d.get("hasUpdates") 
-            and len(d.get("updatesList", [])) == 0
-            and d.get("lastRAGSyncDate", 0) < session_start_time
+            and d.get("lastRAGSyncSessionId") != session_id
         ]
         all_master_notes.sort(key=lambda x: 0 if str(x.get("id")).startswith("test_tracker") else 1)
 
@@ -282,10 +281,16 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                     vector = None
                     
                 if not vector:
-                    # No stored embedding — skip Gemini call (avoid 429 when credits depleted)
-                    # These notes will be retried next sync after embeddings are generated
-                    print(f"  ⏭️  [{note.get('title', '')[:25]}] No stored embedding — SKIPPING (recharge Gemini to process)")
-                    return None
+                    try:
+                        embedder = EmbeddingService()
+                        vector = embedder.embed(text_to_embed, dimensionality=768)
+                        if vector and any(v != 0 for v in vector):
+                            db.collection("cloud_notes").document(note.get("id")).update({
+                                "embedding": json.dumps(vector)
+                            })
+                    except Exception as embed_err:
+                        print(f"  ⚠️ Could not generate embedding for note [{note.get('title', '')[:25]}]: {embed_err}")
+                        vector = None
                         
                 if vector and pc:
                     matched_news = []
@@ -480,7 +485,8 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                 "hasUpdates": len(unique_updates) > 0,
                 "updatesList": unique_updates,
                 "lastSyncDate": current_timestamp,
-                "lastRAGSyncDate": current_timestamp
+                "lastRAGSyncDate": current_timestamp,
+                "lastRAGSyncSessionId": session_id
             }
                 
             n_id = note.get("id")
