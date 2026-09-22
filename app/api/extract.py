@@ -18,7 +18,7 @@ def extract_file(file_path: str, skip_ingestion: bool = False):
     elif extension == ".txt":
         return extract_txt(file_path)
 
-    elif extension in [".jpg", ".jpeg", ".png", ".webp"]:
+    elif extension in [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".jfif"]:
         return extract_image(file_path)
 
     return {

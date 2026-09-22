@@ -17,10 +17,21 @@ def extract_image(file_path: str):
     api_key = settings.GEMINI_API_KEY or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     extracted_text = ""
     
+    mime_map = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".heic": "image/heic",
+        ".heif": "image/heif",
+        ".bmp": "image/bmp",
+        ".jfif": "image/jpeg",
+    }
+    mime_type = mime_map.get(ext, "image/jpeg")
+
     if api_key:
         try:
             client = genai.Client(api_key=api_key)
-            # Use synchronous generate_content
             GENERAL_OCR_PROMPT = (
                 "You are a highly accurate OCR engine. "
                 "Your task is to extract ALL text from this image exactly as it appears. "
@@ -33,7 +44,7 @@ def extract_image(file_path: str):
                 model="gemini-2.5-flash",
                 contents=[
                     GENERAL_OCR_PROMPT,
-                    genai_types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg" if ext in [".jpg", ".jpeg"] else f"image/{ext[1:]}")
+                    genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
                 ]
             )
             extracted_text = response.text.strip() if response.text else ""
@@ -46,9 +57,11 @@ def extract_image(file_path: str):
         except Exception as e:
             print(f"[image.py] Gemini Vision extraction failed: {e}")
             
-    if not extracted_text:
-        # Fallback to simple fallback or error
-        raise ValueError("Gemini OCR engine failed to extract text from the image.")
+    if not extracted_text or len(extracted_text.strip()) < 5:
+        return {
+            "status": "error",
+            "message": "No readable text found in this image. Please upload a clear photo or document containing study notes or text."
+        }
         
     # Build Document Object
     document_obj = build_document(
