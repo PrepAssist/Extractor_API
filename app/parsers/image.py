@@ -31,7 +31,7 @@ def extract_image(file_path: str):
 
     if api_key:
         try:
-            from app.services.llm_service import _get_genai_client
+            from app.services.llm_service import _get_genai_client, get_safe_genai_config
             client = _get_genai_client() or genai.Client(api_key=api_key)
             GENERAL_OCR_PROMPT = (
                 "You are a highly accurate OCR engine. "
@@ -41,19 +41,27 @@ def extract_image(file_path: str):
                 "If it is a newspaper or multi-column document, ensure articles and paragraphs are logically grouped and ordered. "
                 "Just return the extracted markdown text."
             )
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=[
-                    GENERAL_OCR_PROMPT,
-                    genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
-                ],
-                config=genai_types.GenerateContentConfig(
-                    temperature=0.1,
-                    thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
-                    automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True)
-                )
-            )
-            extracted_text = response.text.strip() if response.text else ""
+            cfg = get_safe_genai_config(temperature=0.1, max_output_tokens=8192)
+            
+            # Try multiple candidate vision models
+            models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+            for model_name in models_to_try:
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=[
+                            GENERAL_OCR_PROMPT,
+                            genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
+                        ],
+                        config=cfg
+                    )
+                    extracted_text = response.text.strip() if response and response.text else ""
+                    if extracted_text:
+                        break
+                except Exception as m_err:
+                    print(f"[image.py] Vision model {model_name} failed: {m_err}")
+                    continue
+
             if extracted_text.startswith("```markdown"):
                 extracted_text = extracted_text[len("```markdown"):].strip()
             if extracted_text.startswith("```"):
@@ -63,6 +71,41 @@ def extract_image(file_path: str):
         except Exception as e:
             print(f"[image.py] Gemini Vision extraction failed: {e}")
             
+    # OpenRouter Vision Failover if Gemini Vision failed or returned empty
+    if not extracted_text or len(extracted_text.strip()) < 5:
+        openrouter_key = os.getenv("OPENROUTER_API_KEY") or ""
+        if openrouter_key:
+            try:
+                import base64
+                import requests
+                b64_img = base64.b64encode(image_bytes).decode("utf-8")
+                or_resp = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {openrouter_key}",
+                        "Content-Type": "application/json"
+                    },
+                    json={
+                        "model": "google/gemini-2.0-flash-001",
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": "Extract all text from this image exactly as it appears in clean Markdown."},
+                                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64_img}"}}
+                                ]
+                            }
+                        ],
+                        "temperature": 0.1
+                    },
+                    timeout=45
+                )
+                if or_resp.status_code == 200:
+                    or_data = or_resp.json()
+                    extracted_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+            except Exception as or_err:
+                print(f"[image.py] OpenRouter Vision fallback failed: {or_err}")
+
     if not extracted_text or len(extracted_text.strip()) < 5:
         return {
             "status": "error",
