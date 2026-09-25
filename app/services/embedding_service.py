@@ -35,20 +35,35 @@ class EmbeddingService:
 
     def embed_batch(self, queries: List[str], model_name: Optional[str] = None, dimensionality: int = 768) -> List[List[float]]:
         """
-        Calls Gemini to get vector embeddings for multiple texts in a single batch request.
+        Calls Gemini to get vector embeddings for multiple texts concurrently in parallel.
         """
         if not queries:
             return []
         if model_name is None:
             model_name = settings.RAG_EMBEDDING_MODEL
         try:
+            import concurrent.futures
+            import time
             client = self._get_client()
-            response = client.models.embed_content(
-                model=model_name,
-                contents=queries,
-                config=types.EmbedContentConfig(output_dimensionality=dimensionality)
-            )
-            return [e.values for e in response.embeddings]
+
+            def _embed_single(q: str):
+                for attempt in range(1, 3):
+                    try:
+                        res = client.models.embed_content(
+                            model=model_name,
+                            contents=q,
+                            config=types.EmbedContentConfig(output_dimensionality=dimensionality)
+                        )
+                        return res.embeddings[0].values
+                    except Exception as err:
+                        if attempt < 2 and ("429" in str(err) or "resource_exhausted" in str(err) or "quota" in str(err)):
+                            time.sleep(0.4 * attempt)
+                            continue
+                        raise err
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(queries), 8)) as pool:
+                futures = [pool.submit(_embed_single, q) for q in queries]
+                return [f.result() for f in futures]
         except Exception as e:
             print(f"[EmbeddingService] Warning: Batch embedding failed ({e}). Falling back to individual.")
             results = []
@@ -73,5 +88,11 @@ class EmbeddingService:
         Generates embedding for the X-Ray Textbooks index (3072 dimensions).
         """
         return self.embed(query, model_name=settings.XRAY_EMBEDDING_MODEL, dimensionality=settings.XRAY_DIMENSION)
+
+    def embed_batch_xray(self, queries: List[str]) -> List[List[float]]:
+        """
+        Batch embedding for X-Ray Textbooks index (3072 dimensions).
+        """
+        return self.embed_batch(queries, model_name=settings.XRAY_EMBEDDING_MODEL, dimensionality=settings.XRAY_DIMENSION)
 
 embedding_service = EmbeddingService()

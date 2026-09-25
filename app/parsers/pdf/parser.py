@@ -19,9 +19,47 @@ def extract_pdf(file_path: str, skip_ingestion: bool = False):
     document = fitz.open(file_path)
     
     try:
-        # 3. Process modules
         metadata = extract_metadata(document)
         text = extract_text(document)
+        
+        # Parallel OCR fallback for Scanned/Image-based PDFs
+        if len(text.strip()) < 50 and document.page_count > 0:
+            try:
+                import concurrent.futures
+                from google.genai import types as genai_types
+                from app.services.llm_service import _get_genai_client
+                
+                client = _get_genai_client()
+                if client:
+                    def _ocr_page(page_num):
+                        try:
+                            page = document.load_page(page_num)
+                            pix = page.get_pixmap(dpi=150)
+                            img_bytes = pix.tobytes("jpeg")
+                            res = client.models.generate_content(
+                                model="gemini-2.5-flash",
+                                contents=[
+                                    "Extract all text from this study page accurately in clean Markdown.",
+                                    genai_types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")
+                                ],
+                                config=genai_types.GenerateContentConfig(
+                                    temperature=0.1,
+                                    thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
+                                    automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True)
+                                )
+                            )
+                            return res.text.strip() if res.text else ""
+                        except Exception as err:
+                            print(f"[extract_pdf] OCR on page {page_num} failed: {err}")
+                            return ""
+
+                    max_pages_to_ocr = min(document.page_count, 15)
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_pages_to_ocr, 6)) as pool:
+                        page_texts = list(pool.map(_ocr_page, range(max_pages_to_ocr)))
+                    text = "\n\n".join(t for t in page_texts if t)
+            except Exception as ocr_e:
+                print(f"[extract_pdf] Scanned PDF fallback failed: {ocr_e}")
+
         language = detect_language(document, text)
         markdown_result = {}
         if not skip_ingestion:
