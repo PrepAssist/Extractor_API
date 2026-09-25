@@ -35,18 +35,15 @@ def extract_pdf(file_path: str, skip_ingestion: bool = False):
                         try:
                             page = document.load_page(page_num)
                             pix = page.get_pixmap(dpi=150)
-                            img_bytes = pix.tobytes("jpeg")
+                            from app.services.llm_service import get_safe_genai_config
+                            cfg = get_safe_genai_config(temperature=0.1, max_output_tokens=4096)
                             res = client.models.generate_content(
                                 model="gemini-2.5-flash",
                                 contents=[
                                     "Extract all text from this study page accurately in clean Markdown.",
                                     genai_types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")
                                 ],
-                                config=genai_types.GenerateContentConfig(
-                                    temperature=0.1,
-                                    thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
-                                    automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True)
-                                )
+                                config=cfg
                             )
                             return res.text.strip() if res.text else ""
                         except Exception as err:

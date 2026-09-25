@@ -21,6 +21,29 @@ def _get_genai_client():
         _genai_client_singleton = genai.Client(api_key=key)
     return _genai_client_singleton
 
+def get_safe_genai_config(temperature: float = 0.1, max_output_tokens: int = 2500, response_mime_type: str = "text/plain"):
+    from google.genai import types
+    kwargs = {
+        "temperature": temperature,
+        "max_output_tokens": max_output_tokens,
+        "response_mime_type": response_mime_type
+    }
+    if hasattr(types, "ThinkingConfig"):
+        try:
+            kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        except Exception:
+            pass
+    if hasattr(types, "AutomaticFunctionCallingConfig"):
+        try:
+            kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+        except Exception:
+            pass
+    try:
+        return types.GenerateContentConfig(**kwargs)
+    except Exception:
+        # Fallback to minimal config if any parameter is unsupported in older versions
+        return types.GenerateContentConfig(temperature=temperature)
+
 class LLMService:
     async def generate(
         self,
@@ -30,14 +53,11 @@ class LLMService:
         
         if client:
             import asyncio
-            from google.genai import types
             
-            cfg = types.GenerateContentConfig(
+            cfg = get_safe_genai_config(
                 temperature=request.temperature or 0.1,
                 max_output_tokens=request.max_tokens or 2500,
-                response_mime_type="application/json" if "json" in request.prompt.lower() else "text/plain",
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
+                response_mime_type="application/json" if "json" in request.prompt.lower() else "text/plain"
             )
             
             # Retry loop for transient rate limits or socket hiccups under high concurrency

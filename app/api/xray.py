@@ -293,16 +293,13 @@ Return ONLY valid JSON matching this schema:
   ]
 }}
 """
+                from app.services.llm_service import get_safe_genai_config
+                cfg = get_safe_genai_config(temperature=0.1, max_output_tokens=2500, response_mime_type="application/json")
                 def _call():
                     return client.models.generate_content(
                         model="gemini-2.5-flash",
                         contents=[dict_prompt],
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.1,
-                            thinking_config=types.ThinkingConfig(thinking_budget=0),
-                            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
-                        )
+                        config=cfg
                     )
                 resp = await asyncio.to_thread(_call)
                 raw_json = resp.text.strip()
