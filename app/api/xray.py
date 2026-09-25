@@ -45,6 +45,25 @@ async def xray_query(req: XRayQueryRequest):
 XRAY_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "cache_storage")
 os.makedirs(XRAY_CACHE_DIR, exist_ok=True)
 
+def deduplicate_paragraphs(text: str) -> str:
+    """Deduplicate repeated identical or near-identical paragraphs across OCR text."""
+    if not text:
+        return ""
+    paras = text.split('\n\n')
+    seen_paras = set()
+    unique_paras = []
+    for p in paras:
+        clean_p = p.strip()
+        if not clean_p:
+            continue
+        norm_key = re.sub(r'[^a-z0-9]', '', clean_p.lower())[:80]
+        if norm_key and norm_key in seen_paras:
+            continue
+        if norm_key:
+            seen_paras.add(norm_key)
+        unique_paras.append(clean_p)
+    return '\n\n'.join(unique_paras)
+
 def split_into_clean_sentences(text: str) -> list:
     """Split text into full sentences while protecting legal citations, initials, decimals, and UPSC abbreviations."""
     if not text:
@@ -85,6 +104,7 @@ def split_into_clean_sentences(text: str) -> list:
     raw_splits = re.split(r'(?<=[.!?])\s+|\n\n+', protected)
     
     sentences = []
+    seen_hashes = set()
     for s in raw_splits:
         restored = s.replace('___DOT___', '.').replace('___DECIMAL___', '.').strip()
         
@@ -96,8 +116,9 @@ def split_into_clean_sentences(text: str) -> list:
         
         # Filter out meta-lines or tiny fragments (< 15 characters)
         if len(restored) >= 15:
-            # Prevent OCR duplication / stuttering
-            if not sentences or sentences[-1].lower()[:25] != restored.lower()[:25]:
+            norm_key = re.sub(r'[^a-z0-9]', '', restored.lower())[:80]
+            if norm_key and norm_key not in seen_hashes:
+                seen_hashes.add(norm_key)
                 sentences.append(restored)
             
     return sentences
@@ -162,10 +183,8 @@ async def xray_process_file(
         if not extracted_text or len(extracted_text.strip()) < 5:
             raise HTTPException(status_code=400, detail="Could not extract readable text from provided file.")
 
-        # Simple deduplication (safe)
-        import re
-        # Only deduplicate single words to avoid ReDoS
-        extracted_text = re.sub(r'\b(\w+)\s+\1\b', r'\1', extracted_text, flags=re.IGNORECASE)
+        # Deduplicate repeated paragraphs across OCR text
+        extracted_text = deduplicate_paragraphs(extracted_text)
         # Fix glued or inline ### headings in extracted_text
         extracted_text = re.sub(r'([^\n\s])\s*#{1,6}\s*', r'\1\n\n### ', extracted_text)
         extracted_text = re.sub(r'(?<!\n)(#{1,6}\s+[^\n]+)', r'\n\n\1\n\n', extracted_text)
@@ -184,22 +203,43 @@ async def xray_process_file(
             
         total_substantive = len(substantive_indices)
         
-        # Determine budget: 3 to 5 key highlights
-        yellow_budget = min(max(3, int(total_substantive * 0.15)), 5)
-        yellow_budget = min(yellow_budget, total_substantive)
-        step = max(1, total_substantive // yellow_budget) if yellow_budget > 0 else 1
+        # User Rule: Minimum 5 Yellow highlights & minimum 5 Blue dictionary terms (when substantive content >= 6)
+        # Blue highlights must strictly be LESS THAN Yellow highlights (blue_budget < yellow_budget).
+        if total_substantive >= 6:
+            # Scale proportionally: 20% of content, minimum 6 (so blue can be >= 5 while blue < yellow)
+            yellow_budget = min(max(6, int(total_substantive * 0.20)), min(25, total_substantive))
+            blue_budget = min(max(5, int(yellow_budget * 0.80)), yellow_budget - 1)
+        elif total_substantive == 5:
+            yellow_budget = 5
+            blue_budget = 4
+        elif total_substantive > 1:
+            yellow_budget = total_substantive
+            blue_budget = max(1, total_substantive - 1)
+        else:
+            yellow_budget = total_substantive
+            blue_budget = 1
 
+        step = total_substantive / yellow_budget if yellow_budget > 0 else 1
         yellow_sentences_list = []
         yellow_indices = []
         for i in range(yellow_budget):
-            pos = min(i * step, total_substantive - 1)
+            pos = min(int(i * step), total_substantive - 1)
             idx = substantive_indices[pos]
             if idx not in yellow_indices:
                 yellow_indices.append(idx)
                 yellow_sentences_list.append(clean_sentences[idx])
         
+        # Backfill if any index collision
+        if len(yellow_indices) < yellow_budget:
+            for idx in substantive_indices:
+                if idx not in yellow_indices:
+                    yellow_indices.append(idx)
+                    yellow_sentences_list.append(clean_sentences[idx])
+                    if len(yellow_indices) >= yellow_budget:
+                        break
+        
         yellow_indices_set = set(yellow_indices)
-        print(f"[XRAY] Processing {len(yellow_indices)} focused yellow sentences with batch vector embedding and parallel LLM synthesis.")
+        print(f"[XRAY] Processing {len(yellow_indices)} focused yellow sentences (Budget: {yellow_budget}) and {blue_budget} blue terms.")
 
         # Batch compute embeddings for all yellow sentences in ONE fast API request
         embedding_queries = []
@@ -270,17 +310,16 @@ async def xray_process_file(
         async def extract_dictionary():
             try:
                 from app.services.llm_service import _get_genai_client
-                from google.genai import types
                 import json_repair
                 client = _get_genai_client()
                 if not client:
                     return {}
                 
-                num_terms = max(3, len(yellow_indices))
+                num_terms = max(blue_budget, 5) if total_substantive >= 6 else blue_budget
                 dict_prompt = f"""You are a strict UPSC Professor.
 Given this extracted document text:
 ---
-{extracted_text[:3000]}
+{extracted_text[:5000]}
 ---
 Extract the overarching document title.
 Then extract exactly {num_terms} highly specific, rare (1-3 words) statutory/technical/political entities actually present in this text that a UPSC aspirant must know. Only extract substantive UPSC entities directly from this text. Do NOT include generic words.
@@ -321,9 +360,23 @@ Return ONLY valid JSON matching this schema:
         processed_sentences = results[0]
         dict_data = results[1] if isinstance(results[1], dict) else {}
 
-        num_terms = max(3, len(yellow_indices))
         document_title = dict_data.get("document_title", "UPSC Document Analysis")
-        dictionary_list = dict_data.get("dictionary", [])[:num_terms]
+        raw_dict_list = dict_data.get("dictionary", [])
+        
+        seen_words = set()
+        clean_dictionary = []
+        for d in raw_dict_list:
+            if isinstance(d, dict) and d.get("word") and d.get("meaning"):
+                w = d["word"].strip()
+                if w.lower() not in seen_words and len(w) >= 2:
+                    seen_words.add(w.lower())
+                    clean_dictionary.append({"word": w, "meaning": d["meaning"].strip()})
+                    if len(clean_dictionary) >= blue_budget:
+                        break
+        
+        # Enforce blue highlights count is strictly less than yellow highlights count
+        max_allowed_blue = max(1, len(yellow_sentences_list) - 1) if len(yellow_sentences_list) > 1 else 1
+        dictionary_list = clean_dictionary[:max_allowed_blue]
         short_blue_terms = [d.get("word") for d in dictionary_list if isinstance(d, dict) and d.get("word")]
         
         result = {}
