@@ -31,7 +31,8 @@ def extract_image(file_path: str):
 
     if api_key:
         try:
-            client = genai.Client(api_key=api_key)
+            from app.services.llm_service import _get_genai_client
+            client = _get_genai_client() or genai.Client(api_key=api_key)
             GENERAL_OCR_PROMPT = (
                 "You are a highly accurate OCR engine. "
                 "Your task is to extract ALL text from this image exactly as it appears. "
@@ -45,7 +46,12 @@ def extract_image(file_path: str):
                 contents=[
                     GENERAL_OCR_PROMPT,
                     genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
-                ]
+                ],
+                config=genai_types.GenerateContentConfig(
+                    temperature=0.1,
+                    thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
+                    automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True)
+                )
             )
             extracted_text = response.text.strip() if response.text else ""
             if extracted_text.startswith("```markdown"):

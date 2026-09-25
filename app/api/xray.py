@@ -19,6 +19,9 @@ router = APIRouter(tags=["xray"])
 
 class XRayQueryRequest(BaseModel):
     sentence: str
+    subject: Optional[str] = None
+    local_context: Optional[str] = None
+    section_heading: Optional[str] = None
 
 @router.post("/query", dependencies=[Depends(require_permission(Scope.DOCUMENT_READ))])
 async def xray_query(req: XRayQueryRequest):
@@ -26,56 +29,89 @@ async def xray_query(req: XRayQueryRequest):
         raise HTTPException(status_code=400, detail="Sentence not provided.")
 
     try:
-        result = await xray_workflow.execute(req.sentence)
+        result = await xray_workflow.execute(
+            req.sentence,
+            subject=req.subject,
+            local_context=req.local_context,
+            section_heading=req.section_heading
+        )
         return result
     except Exception as e:
         import traceback
-        with open("xray_debug.log", "a") as f:
-            f.write(f"Error: {e}\n{traceback.format_exc()}\n")
-        print('X-Ray Workflow Error:', e)
+        print(f"[X-Ray Query Error]: {e}")
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail='Internal X-Ray Engine Failure')
 
 XRAY_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "cache_storage")
 os.makedirs(XRAY_CACHE_DIR, exist_ok=True)
 
 def split_into_clean_sentences(text: str) -> list:
-    """Split text into full sentences while protecting abbreviations like Dr., B.R., Art., Govt., etc."""
+    """Split text into full sentences while protecting legal citations, initials, decimals, and UPSC abbreviations."""
     if not text:
         return []
     
-    # Fix OCR hyphenation and line breaks BEFORE splitting
     clean_text = text.strip()
-    clean_text = re.sub(r'-\s*\n\s*', '', clean_text) # Fix hyphenated words (e.g. offi-\ncer -> officer)
     
-    # IMPORTANT: Preserve paragraph breaks (\n\n) but replace single \n with a space
+    # 1. Fix glued headers like "word### HEADING" -> "word\n\n### HEADING\n\n"
+    clean_text = re.sub(r'([^\n\s])\s*#{1,6}\s*', r'\1\n\n### ', clean_text)
+    
+    # 2. Fix OCR hyphenation and line breaks BEFORE splitting (e.g. offi-\ncer -> officer)
+    clean_text = re.sub(r'-\s*\n\s*', '', clean_text)
+    
+    # 3. Separate any markdown headings onto their own paragraph boundaries
+    clean_text = re.sub(r'(?<!\n)(#{1,6}\s+[^\n]+)', r'\n\n\1\n\n', clean_text)
+    
+    # 4. Preserve paragraph breaks (\n\n+) but replace single \n with a space
     clean_text = re.sub(r'(?<!\n)\n(?!\n)', ' ', clean_text)
     
-    # Protect common abbreviations
-    protected = clean_text
-    protected = re.sub(r'\bDr\.', 'Dr___DOT___', protected)
-    protected = re.sub(r'\bMr\.', 'Mr___DOT___', protected)
-    protected = re.sub(r'\bMrs\.', 'Mrs___DOT___', protected)
-    protected = re.sub(r'\bArt\.', 'Art___DOT___', protected)
-    protected = re.sub(r'\bGovt\.', 'Govt___DOT___', protected)
-    protected = re.sub(r'\bNo\.', 'No___DOT___', protected)
-    protected = re.sub(r'\bB\.R\.', 'B___DOT___R___DOT___', protected)
-    protected = re.sub(r'\be\.g\.', 'e___DOT___g___DOT___', protected)
-    protected = re.sub(r'\bi\.e\.', 'i___DOT___e___DOT___', protected)
+    # 5. Protect single uppercase initials (e.g., K.S., B.R., D.D., M.)
+    protected = re.sub(r'\b([A-Z])\.', r'\1___DOT___', clean_text)
+    
+    # 6. Protect common UPSC, administrative, legal & Latin abbreviations
+    abbreviations = [
+        r'\bDr\.', r'\bMr\.', r'\bMrs\.', r'\bMs\.', r'\bProf\.', r'\bShri\.', r'\bSmt\.',
+        r'\bGovt\.', r'\bArt\.', r'\bArts\.', r'\bSec\.', r'\bSecs\.', r'\bNo\.', r'\bNos\.',
+        r'\bv\.', r'\bvs\.', r'\bRetd\.', r'\bHon\'ble\.', r'\bLt\.', r'\bGen\.', r'\bCol\.',
+        r'\be\.g\.', r'\bi\.e\.', r'\betc\.', r'\bal\.', r'\bviz\.', r'\bapprox\.',
+        r'\bVol\.', r'\bpp\.', r'\bp\.', r'\bpara\.', r'\bparas\.', r'\bcl\.', r'\bcls\.'
+    ]
+    for abbr in abbreviations:
+        protected = re.sub(abbr, lambda m: m.group(0).replace('.', '___DOT___'), protected, flags=re.IGNORECASE)
 
-    # Split on sentence punctuation OR paragraph boundaries (\n\n+)
+    # 7. Protect decimals like 41.5%, 3.14, 2.5 lakh
+    protected = re.sub(r'(\d+)\.(\d+)', r'\1___DECIMAL___\2', protected)
+
+    # 8. Split on sentence punctuation (. ! ?) followed by space OR on paragraph boundaries (\n\n+)
     raw_splits = re.split(r'(?<=[.!?])\s+|\n\n+', protected)
     
     sentences = []
     for s in raw_splits:
-        restored = s.replace('Dr___DOT___', 'Dr.').replace('Mr___DOT___', 'Mr.').replace('Mrs___DOT___', 'Mrs.').replace('Art___DOT___', 'Art.').replace('Govt___DOT___', 'Govt.').replace('No___DOT___', 'No.').replace('B___DOT___R___DOT___', 'B.R.').replace('e___DOT___g___DOT___', 'e.g.').replace('i___DOT___e___DOT___', 'i.e.').strip()
+        restored = s.replace('___DOT___', '.').replace('___DECIMAL___', '.').strip()
         
-        # Filter out meta-lines or tiny fragments
-        if len(restored) > 12:
-            # Prevent OCR duplication
-            if not sentences or sentences[-1].lower()[:20] != restored.lower()[:20]:
+        # Strip leading markdown header hashes so sentences never have raw "### " text
+        restored = re.sub(r'^#{1,6}\s*', '', restored).strip()
+        
+        # Strip any rogue consecutive hashes stuck inside words
+        restored = re.sub(r'#{2,}', '', restored).strip()
+        
+        # Filter out meta-lines or tiny fragments (< 15 characters)
+        if len(restored) >= 15:
+            # Prevent OCR duplication / stuttering
+            if not sentences or sentences[-1].lower()[:25] != restored.lower()[:25]:
                 sentences.append(restored)
             
     return sentences
+
+
+def find_nearest_heading(sentences: list, idx: int) -> Optional[str]:
+    """Search backwards from idx to locate the nearest chapter/section heading."""
+    for i in range(idx, -1, -1):
+        s = sentences[i].strip()
+        if s.startswith('#'):
+            return s.lstrip('#').strip()
+        if len(s) < 80 and not s.endswith('.') and (s.isupper() or s.istitle()):
+            return s
+    return None
 
 @router.post("/process-file", dependencies=[Depends(require_permission(Scope.DOCUMENT_READ))])
 async def xray_process_file(
@@ -130,50 +166,96 @@ async def xray_process_file(
         import re
         # Only deduplicate single words to avoid ReDoS
         extracted_text = re.sub(r'\b(\w+)\s+\1\b', r'\1', extracted_text, flags=re.IGNORECASE)
+        # Fix glued or inline ### headings in extracted_text
+        extracted_text = re.sub(r'([^\n\s])\s*#{1,6}\s*', r'\1\n\n### ', extracted_text)
+        extracted_text = re.sub(r'(?<!\n)(#{1,6}\s+[^\n]+)', r'\n\n\1\n\n', extracted_text)
+        extracted_text = re.sub(r'#{2,}', '', extracted_text)
 
         clean_sentences = split_into_clean_sentences(extracted_text)
         if not clean_sentences:
             clean_sentences = [extracted_text.strip()[:600]]
 
-        # Identify substantive sentences (at least 8 words, not a heading) for key insights
+        # Identify substantive sentences for key insights
         substantive_indices = [i for i, s in enumerate(clean_sentences) if len(s.split()) >= 8 and not s.strip().startswith('#')]
+        if not substantive_indices:
+            substantive_indices = [i for i, s in enumerate(clean_sentences) if len(s.split()) >= 4 and not s.strip().startswith('#')]
+        if not substantive_indices:
+            substantive_indices = list(range(len(clean_sentences)))
+            
         total_substantive = len(substantive_indices)
         
-        # Determine budget: At least 5, but scale up to 25% for larger texts
-        yellow_budget = max(5, int(total_substantive * 0.25))
-        yellow_budget = min(total_substantive, yellow_budget)
-        
-        # Hard cap to 8 to prevent Next.js 5-minute timeout but allow more than 5
-        yellow_budget = min(yellow_budget, 8)
-        
+        # Determine budget: 3 to 5 key highlights
+        yellow_budget = min(max(3, int(total_substantive * 0.15)), 5)
+        yellow_budget = min(yellow_budget, total_substantive)
         step = max(1, total_substantive // yellow_budget) if yellow_budget > 0 else 1
 
-        processed_sentences = []
         yellow_sentences_list = []
-        yellow_indices = set()
-        
-        # Distribute highlights across substantive sentences
+        yellow_indices = []
         for i in range(yellow_budget):
-            if i * step < total_substantive:
-                idx = substantive_indices[i * step]
-                yellow_indices.add(idx)
+            pos = min(i * step, total_substantive - 1)
+            idx = substantive_indices[pos]
+            if idx not in yellow_indices:
+                yellow_indices.append(idx)
                 yellow_sentences_list.append(clean_sentences[idx])
         
-        print(f"[XRAY] Identified {len(yellow_indices)} substantive yellow sentences for AI processing out of {total_substantive} total substantive.")
-        
-        # Create a semaphore to prevent hitting rate limits
+        yellow_indices_set = set(yellow_indices)
+        print(f"[XRAY] Processing {len(yellow_indices)} focused yellow sentences with batch vector embedding and parallel LLM synthesis.")
+
+        # Batch compute embeddings for all yellow sentences in ONE fast API request
+        embedding_queries = []
+        sentence_meta = {}
+        for idx in yellow_indices:
+            window_start = max(0, idx - 3)
+            window_end = min(len(clean_sentences), idx + 4)
+            local_window = " ".join(clean_sentences[window_start:window_end])
+            heading = find_nearest_heading(clean_sentences, idx)
+            if heading:
+                q = f"Subject: {subject or 'General Studies'} - {heading}. Topic: {clean_sentences[idx]}"
+            else:
+                snippet = local_window[:150].replace("\n", " ").strip()
+                q = f"Subject: {subject or 'General Studies'}, Context: {snippet}. Topic: {clean_sentences[idx]}"
+            embedding_queries.append(q)
+            sentence_meta[idx] = {
+                "local_window": local_window,
+                "heading": heading
+            }
+
+        # Single batch embedding call
+        batch_vectors = []
+        try:
+            from app.services.embedding_service import embedding_service
+            batch_vectors = await asyncio.to_thread(embedding_service.embed_batch_xray, embedding_queries)
+            print(f"[XRAY] Batch vector embedding computed in 1 single call for {len(batch_vectors)} sentences.")
+        except Exception as e:
+            print(f"[XRAY] Batch embedding fallback: {e}")
+            batch_vectors = [None] * len(yellow_indices)
+
+        # Map vectors by sentence idx
+        vector_map = {idx: batch_vectors[i] if i < len(batch_vectors) else None for i, idx in enumerate(yellow_indices)}
+
+        # Semaphore for parallel workflow tasks
         sem = asyncio.Semaphore(5)
-        
+
         async def process_sentence(idx, s_text):
-            if idx in yellow_indices:
-                # Trigger the actual RAG engine for real specific payload!
+            if idx in yellow_indices_set:
+                meta = sentence_meta.get(idx, {})
+                local_window = meta.get("local_window")
+                heading = meta.get("heading")
+                vec = vector_map.get(idx)
+
                 async with sem:
-                    print(f"Triggering CrewAI X-Ray Engine for sentence {idx}...")
-                    payload = await xray_workflow.execute(s_text, subject=subject)
+                    payload = await xray_workflow.execute(
+                        s_text, 
+                        subject=subject,
+                        local_context=local_window,
+                        section_heading=heading,
+                        vector=vec
+                    )
                 return {
                     "text": s_text,
                     "is_key_insight": True,
                     "type": "yellow",
+                    "section_heading": heading,
                     "payload": payload
                 }
             else:
@@ -183,28 +265,26 @@ async def xray_process_file(
                     "type": "none",
                     "payload": {}
                 }
-                
-        # Run all concurrently
-        processed_sentences = await asyncio.gather(*(process_sentence(idx, s) for idx, s in enumerate(clean_sentences)))
 
-        # Dynamically extract short blue statutory terms and definitions using Gemini
-        document_title = "UPSC Document Analysis"
-        dictionary_list = []
-        short_blue_terms = []
-        
-        try:
-            from google import genai
-            from app.config import settings
-            client = genai.Client(api_key=settings.GEMINI_API_KEY)
-            
-            dict_prompt = f"""You are a strict UPSC Professor.
+        # Async dictionary extraction task (runs in parallel with sentence RAG)
+        async def extract_dictionary():
+            try:
+                from app.services.llm_service import _get_genai_client
+                from google.genai import types
+                import json_repair
+                client = _get_genai_client()
+                if not client:
+                    return {}
+                
+                num_terms = max(3, len(yellow_indices))
+                dict_prompt = f"""You are a strict UPSC Professor.
 Given this extracted document text:
 ---
 {extracted_text[:3000]}
 ---
 Extract the overarching document title.
-Then extract exactly {yellow_budget} highly specific, rare (1-3 words) statutory/technical/political entities actually present in this text that a UPSC aspirant must know. Do NOT extract common words like 'Union', 'Ministers', 'Delhi', or names of random people. Only extract highly substantive UPSC entities.
-Return ONLY a valid JSON object exactly like this, with NO markdown fences:
+Then extract exactly {num_terms} highly specific, rare (1-3 words) statutory/technical/political entities actually present in this text that a UPSC aspirant must know. Only extract substantive UPSC entities directly from this text. Do NOT include generic words.
+Return ONLY valid JSON matching this schema:
 {{
   "document_title": "The Title",
   "dictionary": [
@@ -213,25 +293,41 @@ Return ONLY a valid JSON object exactly like this, with NO markdown fences:
   ]
 }}
 """
-            from google.genai import types
-            def _gen_dict():
-                return client.models.generate_content(
-                    model="gemini-2.5-flash",
-                    contents=[dict_prompt],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
+                def _call():
+                    return client.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents=[dict_prompt],
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.1,
+                            thinking_config=types.ThinkingConfig(thinking_budget=0),
+                            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
+                        )
                     )
-                )
-            import json
-            resp = await asyncio.to_thread(_gen_dict)
-            raw_json = resp.text.strip()
-            dict_data = json.loads(raw_json)
-            document_title = dict_data.get("document_title", "UPSC Document")
-            # Enforce strictly that blue highlights count <= yellow highlights count
-            dictionary_list = dict_data.get("dictionary", [])[:yellow_budget]
-            short_blue_terms = [d["word"] for d in dictionary_list]
-        except Exception as dict_err:
-            print(f"[XRAY] Dictionary extraction failed: {dict_err}")
+                resp = await asyncio.to_thread(_call)
+                raw_json = resp.text.strip()
+                d_data = json_repair.loads(raw_json)
+                if isinstance(d_data, dict):
+                    return d_data
+                return {}
+            except Exception as e:
+                print(f"[XRAY] Dictionary extraction error: {e}")
+                return {}
+
+        # Run sentence processing AND dictionary extraction concurrently
+        sentence_tasks = [process_sentence(idx, s) for idx, s in enumerate(clean_sentences)]
+        results = await asyncio.gather(
+            asyncio.gather(*sentence_tasks),
+            extract_dictionary()
+        )
+        
+        processed_sentences = results[0]
+        dict_data = results[1] if isinstance(results[1], dict) else {}
+
+        num_terms = max(3, len(yellow_indices))
+        document_title = dict_data.get("document_title", "UPSC Document Analysis")
+        dictionary_list = dict_data.get("dictionary", [])[:num_terms]
+        short_blue_terms = [d.get("word") for d in dictionary_list if isinstance(d, dict) and d.get("word")]
         
         result = {}
         result["extracted_text"] = extracted_text
@@ -241,10 +337,13 @@ Return ONLY a valid JSON object exactly like this, with NO markdown fences:
         result["dictionary"] = dictionary_list
         result["document_title"] = document_title
 
-        # Save to SHA-256 server cache
+        # Atomic SHA-256 server cache save (prevents concurrent read-write corruption)
         try:
-            with open(cache_path, "w", encoding="utf-8") as cache_file:
+            import time
+            temp_cache_path = cache_path + f".tmp_{os.getpid()}_{hashlib.md5(str(time.time()).encode()).hexdigest()[:6]}"
+            with open(temp_cache_path, "w", encoding="utf-8") as cache_file:
                 json.dump(result, cache_file, ensure_ascii=False)
+            os.replace(temp_cache_path, cache_path)
             print(f"[XRAY CACHE SAVE] Cached under hash {file_hash[:10]}")
         except Exception as write_err:
             print(f"[XRAY CACHE WRITE ERROR] {write_err}")
@@ -255,8 +354,6 @@ Return ONLY a valid JSON object exactly like this, with NO markdown fences:
         raise
     except Exception as e:
         import traceback
-        with open("xray_debug.log", "a") as f:
-            f.write(f"Error in process-file: {e}\n{traceback.format_exc()}\n")
-        print('X-Ray File Workflow Error:', e)
+        print(f"[X-Ray File Workflow Error]: {e}")
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="Internal X-Ray Engine Processing Failure")

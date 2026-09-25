@@ -10,11 +10,16 @@ from app.services.response_parser import parse
 
 load_dotenv()
 
+_genai_client_singleton = None
+
 def _get_genai_client():
-    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_GENERATIVE_AI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not key:
-        return None
-    return genai.Client(api_key=key)
+    global _genai_client_singleton
+    if _genai_client_singleton is None:
+        key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_GENERATIVE_AI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not key:
+            return None
+        _genai_client_singleton = genai.Client(api_key=key)
+    return _genai_client_singleton
 
 class LLMService:
     async def generate(
@@ -24,20 +29,37 @@ class LLMService:
         client = _get_genai_client()
         
         if client:
-            try:
-                import asyncio
-                def _gen():
-                    return client.models.generate_content(
-                        model=request.model.value,
-                        contents=request.prompt
-                    )
-                response = await asyncio.wait_for(asyncio.to_thread(_gen), timeout=45.0)
-                parsed = parse(response)
-                if parsed.success and parsed.text.strip():
-                    return parsed
-                print("[LLMService] Gemini returned empty text, falling back to OpenRouter...")
-            except Exception as e:
-                print(f"[LLMService] Google Gemini call failed ({e}). Attempting OpenRouter failover...")
+            import asyncio
+            from google.genai import types
+            
+            cfg = types.GenerateContentConfig(
+                temperature=request.temperature or 0.1,
+                max_output_tokens=request.max_tokens or 2500,
+                response_mime_type="application/json" if "json" in request.prompt.lower() else "text/plain",
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
+            )
+            
+            # Retry loop for transient rate limits or socket hiccups under high concurrency
+            for attempt in range(1, 3):
+                try:
+                    def _gen():
+                        return client.models.generate_content(
+                            model=request.model.value,
+                            contents=request.prompt,
+                            config=cfg
+                        )
+                    response = await asyncio.wait_for(asyncio.to_thread(_gen), timeout=35.0)
+                    parsed = parse(response)
+                    if parsed.success and parsed.text.strip():
+                        return parsed
+                except Exception as e:
+                    err_str = str(e).lower()
+                    if attempt < 2 and ("429" in err_str or "resource_exhausted" in err_str or "quota" in err_str or "503" in err_str):
+                        await asyncio.sleep(0.5 * attempt)
+                        continue
+                    print(f"[LLMService] Gemini attempt {attempt} failed: {e}. Attempting OpenRouter failover...")
+                    break
 
         # OpenRouter Failover
         openrouter_key = os.getenv("OPENROUTER_API_KEY") or ""

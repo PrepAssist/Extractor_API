@@ -29,7 +29,7 @@ class Settings(BaseSettings):
 
     XRAY_INDEX: str = "reference-materials"
     XRAY_DIMENSION: int = 3072
-    XRAY_EMBEDDING_MODEL: str = "text-embedding-large-exp-03-07"
+    XRAY_EMBEDDING_MODEL: str = "models/gemini-embedding-2"
     XRAY_NAMESPACE: str = ""
 
     CLOUD_VAULT_INDEX: str = "cloud-vault"
