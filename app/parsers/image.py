@@ -41,12 +41,13 @@ def extract_image(file_path: str):
                 "2. Do NOT stop after the first article or column. Continue until 100% of all articles, news stories, and features across all columns are fully transcribed.\n"
                 "3. Use Markdown headings (e.g. `### Article Title`) to clearly separate distinct articles and sections.\n"
                 "4. Do NOT output markdown image tags like `![...](...)` or image placeholders. Only output transcribed textual content.\n"
-                "5. Do NOT summarize or omit anything. Output the full verbatim transcription."
+                "5. Do NOT summarize or omit anything. Output the full verbatim transcription.\n"
+                "6. NEVER repeat sentences or enter a repetition loop. Transcribe each paragraph once and immediately move to the next headline or column."
             )
             cfg = get_safe_genai_config(temperature=0.1, max_output_tokens=8192)
             
-            # Try multiple candidate vision models
-            models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+            # Active Gemini 2.5 series models
+            models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"]
             for model_name in models_to_try:
                 try:
                     response = client.models.generate_content(
@@ -57,8 +58,9 @@ def extract_image(file_path: str):
                         ],
                         config=cfg
                     )
-                    extracted_text = response.text.strip() if response and response.text else ""
-                    if extracted_text and len(extracted_text) >= 100:
+                    raw_text = response.text.strip() if response and response.text else ""
+                    if raw_text and len(raw_text) >= 100:
+                        extracted_text = raw_text
                         break
                 except Exception as m_err:
                     print(f"[image.py] Vision model {model_name} failed: {m_err}")
@@ -88,12 +90,12 @@ def extract_image(file_path: str):
                         "Content-Type": "application/json"
                     },
                     json={
-                        "model": "google/gemini-2.0-flash-001",
+                        "model": "google/gemini-2.5-flash",
                         "messages": [
                             {
                                 "role": "user",
                                 "content": [
-                                    {"type": "text", "text": "Extract all text from this image exactly as it appears in clean Markdown."},
+                                    {"type": "text", "text": "Extract all text from this image comprehensively into clean Markdown across all columns."},
                                     {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64_img}"}}
                                 ]
                             }
