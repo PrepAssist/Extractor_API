@@ -81,8 +81,8 @@ def is_metadata_or_masthead(text: str) -> bool:
     if re.search(r'^(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{1,2})\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{1,2})\s+)?\d{4}$', clean_date):
         return True
 
-    # 3. Standalone publication/copyright lines & archive/page/wire/epaper disclaimer indicators
-    if re.search(r'^(?:printed\s*(?:and|&)?\s*published\s*by|all\s*rights\s*reserved|copyright\s*©?|epaper\.|from\s+(?:ht|toi|the\s+hindu)?\s*archives|page\s+one\s+plus|press\s*trust\s*of\s*india|reuters|pti|ani|ians|afp|bloomberg|short\s*takes|quote\s*of\s*the\s*day|the\s+publishers\s+permit|permit\s+sharing\s+of\s+the\s+e-?paper)\b', clean_lower) and len(clean_all.split()) <= 15:
+    # 3. Standalone publication/copyright lines, social media banners & archive/wire indicators
+    if re.search(r'\b(?:printed\s*(?:and|&)?\s*published\s*by|all\s*rights\s*reserved|copyright\s*©?|epaper\.|from\s+(?:ht|toi|the\s+hindu)?\s*archives|page\s+one\s+plus|press\s*trust\s*of\s*india|reuters|pti|ani|ians|afp|bloomberg|short\s*takes|quote\s*of\s*the\s*day|the\s+publishers\s+permit|permit\s+sharing\s+of\s+the\s+e-?paper|follow\s+us\s+on|app\s+available\s+on|read\s+to\s+lead)\b', clean_lower):
         return True
 
     # 3. Known major newspaper publication headers
@@ -141,6 +141,10 @@ def is_metadata_or_masthead(text: str) -> bool:
         
     # Multiple delimiter segments characteristic of newspaper masthead bars (e.g., "CITY | DATE | PAGES | PRICE")
     if clean_all.count('|') >= 2 or clean_all.count('•') >= 2:
+        return True
+
+    # 5. Financial market ticker tape bars (e.g., "SENSEX: 36,594 NIFTY: 10,768 HANG SENG: 25,737 BRENT: $41.89")
+    if ('sensex' in clean_lower or 'nifty' in clean_lower) and ('hang seng' in clean_lower or 'nikkei' in clean_lower or 'brent' in clean_lower or 'gold' in clean_lower or 'ftse' in clean_lower):
         return True
 
     return False
