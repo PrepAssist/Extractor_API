@@ -64,6 +64,87 @@ def deduplicate_paragraphs(text: str) -> str:
         unique_paras.append(clean_p)
     return '\n\n'.join(unique_paras)
 
+def is_metadata_or_masthead(text: str) -> bool:
+    """Detect if a line is a newspaper/document masthead, publication metadata, or header/footer snippet."""
+    if not text:
+        return True
+    
+    clean_all = re.sub(r'[\*\#\_]+', ' ', text.strip()).strip()
+    clean_lower = clean_all.lower()
+
+    # 1. Standalone short page numbers (e.g., "Page 1 of 24", "Page 5", "1 of 12", "Pages: 24", "02")
+    if re.search(r'^(?:page\s*\d+(\s*(?:of|\/)\s*\d+)?|\d+\s*(?:of|\/)\s*\d+|\d+\s*pages?|\d{1,3})$', clean_lower):
+        return True
+
+    # 2. Standalone date lines (e.g., "Saturday, September 28, 2026", "September 28, 2024")
+    clean_date = re.sub(r'[\*\#\_\-\,\.]+', ' ', text.strip()).strip().lower()
+    if re.search(r'^(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{1,2})\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{1,2})\s+)?\d{4}$', clean_date):
+        return True
+
+    # 3. Standalone publication/copyright lines & archive/page/wire/epaper disclaimer indicators
+    if re.search(r'^(?:printed\s*(?:and|&)?\s*published\s*by|all\s*rights\s*reserved|copyright\s*©?|epaper\.|from\s+(?:ht|toi|the\s+hindu)?\s*archives|page\s+one\s+plus|press\s*trust\s*of\s*india|reuters|pti|ani|ians|afp|bloomberg|short\s*takes|quote\s*of\s*the\s*day|the\s+publishers\s+permit|permit\s+sharing\s+of\s+the\s+e-?paper)\b', clean_lower) and len(clean_all.split()) <= 15:
+        return True
+
+    # 3. Known major newspaper publication headers
+    newspaper_names = [
+        r'\bhindustan\s+times\b',
+        r'\btimes\s+of\s+india\b',
+        r'\bthe\s+hindu\b',
+        r'\bindian\s+express\b',
+        r'\beconomic\s+times\b',
+        r'\blivemint\b',
+        r'\bdainik\s+bhaskar\b',
+        r'\bdainik\s+jagran\b',
+        r'\bht\s+archives\b',
+        r'\bpage\s+one\s+plus\b',
+        r'\borissapost\b',
+        r'\bbusiness\s+standard\b',
+        r'\bfinancial\s+express\b',
+        r'\bdeccan\s+herald\b',
+        r'\bthe\s+tribune\b',
+        r'\bfree\s+press\s+journal\b',
+        r'\bfpj\b',
+        r'\bthe\s+statesman\b',
+        r'\bthe\s+pioneer\b'
+    ]
+    if any(re.search(np, clean_lower) for np in newspaper_names):
+        if len(clean_all.split()) <= 20:
+            return True
+        if re.search(r'\b(?:delhi|mumbai|chennai|kolkata|bhubaneswar|pune|indore|bhopal|nashik|konkan|edition|page|pages|saturday|sunday|monday|tuesday|wednesday|thursday|friday|january|february|march|april|may|june|july|august|september|october|november|december|\d{4})\b', clean_lower):
+            return True
+
+    # 4. Direct newspaper masthead indicator tokens
+    meta_indicators = [
+        r'\bvol(?:ume)?\.?\s*(?:[ivxlcdm]+|\d+)',         # VOL. 186, Volume 12, VOL. CLXXXVI
+        r'\bno\.?\s*(?:[ivxlcdm]+|\d+)',                 # NO. 200, No. 12, NO. CXCIV
+        r'\brni\s*(?:no\.?)?\s*[\w\/\-]+',                # RNI No. 504/57
+        r'\bregd\.?\s*(?:no\.?)?\s*[\w\-\/]+',            # Regd. No. DL-33004
+        r'\b\d+\s*pages?\b',                              # 24 PAGES, 16 pages
+        r'(?:[₹\$£€]|rs\.?|inr)\s*\d+(?:\.\d{2})?',       # ₹ 10.00, Rs. 5
+        r'\b(?:epaper|edition|circulated|air\s*surcharge)\b', # epaper, new delhi edition
+        r'\b(?:printed\s*(?:and|&)?\s*published\s*by)\b', # Printed and published by
+        r'\b(?:page\s*\d+\s*(?:of|\/)\s*\d+)\b',          # Page 1 of 24
+        r'\bpage\s+one\s+plus\b',
+        r'\bp\d+\b',                                      # P11, P1, P24
+        r'\b(?:all\s*rights\s*reserved|copyright\s*©?)\b', # Copyright notices
+        r'\b(?:press\s*information\s*bureau|pib\s*delhi)\b'
+    ]
+    
+    match_count = sum(1 for pattern in meta_indicators if re.search(pattern, clean_lower))
+    if match_count >= 2:
+        return True
+        
+    # If 1 meta indicator matches and line is short (< 40 chars) or has structural delimiters
+    if match_count >= 1:
+        if len(clean_all) < 40 or clean_all.count('|') >= 1 or clean_all.count('•') >= 1 or clean_all.count('—') >= 1 or clean_all.count('/') >= 1:
+            return True
+        
+    # Multiple delimiter segments characteristic of newspaper masthead bars (e.g., "CITY | DATE | PAGES | PRICE")
+    if clean_all.count('|') >= 2 or clean_all.count('•') >= 2:
+        return True
+
+    return False
+
 def split_into_clean_sentences(text: str) -> list:
     """Split text into full sentences while protecting legal citations, initials, decimals, and UPSC abbreviations."""
     if not text:
@@ -71,22 +152,36 @@ def split_into_clean_sentences(text: str) -> list:
     
     clean_text = text.strip()
     
-    # 1. Fix glued headers like "word### HEADING" -> "word\n\n### HEADING\n\n"
+    # 0. Strip markdown image tags & captions (e.g. ![caption](url) or *(Image of ...)*)
+    clean_text = re.sub(r'!\[.*?\](?:\(.*?\))?', '', clean_text)
+    clean_text = re.sub(r'[\*\_\-]*\((?:image|photo|pic|figure|caption)[^\)]*\)[\*\_\-]*', '', clean_text, flags=re.IGNORECASE)
+    
+    # 1. Normalize CRLF and strip trailing/leading spaces around newlines
+    clean_text = re.sub(r'\r\n', '\n', clean_text)
+    clean_text = re.sub(r'[ \t]*\n[ \t]*', '\n', clean_text)
+    
+    # 2. Fix glued headers like "word### HEADING" -> "word\n\n### HEADING\n\n"
     clean_text = re.sub(r'([^\n\s])\s*#{1,6}\s*', r'\1\n\n### ', clean_text)
     
-    # 2. Fix OCR hyphenation and line breaks BEFORE splitting (e.g. offi-\ncer -> officer)
+    # 3. Separate any standalone bold headings onto their own paragraph boundaries
+    clean_text = re.sub(r'(?<!\n)(\*\*[^\n\*\#]{4,80}\*\*)', r'\n\n\1\n\n', clean_text)
+    
+    # 4. Fix OCR hyphenation and line breaks BEFORE splitting (e.g. offi-\ncer -> officer)
     clean_text = re.sub(r'-\s*\n\s*', '', clean_text)
     
-    # 3. Separate any markdown headings onto their own paragraph boundaries
+    # 5. Separate any markdown headings onto their own paragraph boundaries
     clean_text = re.sub(r'(?<!\n)(#{1,6}\s+[^\n]+)', r'\n\n\1\n\n', clean_text)
     
-    # 4. Preserve paragraph breaks (\n\n+) but replace single \n with a space
+    # 6. Collapse 2 or more newlines to \n\n
+    clean_text = re.sub(r'\n{2,}', '\n\n', clean_text)
+    
+    # 7. Preserve paragraph breaks (\n\n+) but replace single \n with a space
     clean_text = re.sub(r'(?<!\n)\n(?!\n)', ' ', clean_text)
     
-    # 5. Protect single uppercase initials (e.g., K.S., B.R., D.D., M.)
+    # 8. Protect single uppercase initials (e.g., K.S., B.R., D.D., M., P.T.)
     protected = re.sub(r'\b([A-Z])\.', r'\1___DOT___', clean_text)
     
-    # 6. Protect common UPSC, administrative, legal & Latin abbreviations
+    # 9. Protect common UPSC, administrative, legal & Latin abbreviations
     abbreviations = [
         r'\bDr\.', r'\bMr\.', r'\bMrs\.', r'\bMs\.', r'\bProf\.', r'\bShri\.', r'\bSmt\.',
         r'\bGovt\.', r'\bArt\.', r'\bArts\.', r'\bSec\.', r'\bSecs\.', r'\bNo\.', r'\bNos\.',
@@ -97,25 +192,25 @@ def split_into_clean_sentences(text: str) -> list:
     for abbr in abbreviations:
         protected = re.sub(abbr, lambda m: m.group(0).replace('.', '___DOT___'), protected, flags=re.IGNORECASE)
 
-    # 7. Protect decimals like 41.5%, 3.14, 2.5 lakh
+    # 10. Protect decimals like 41.5%, 3.14, 2.5 lakh
     protected = re.sub(r'(\d+)\.(\d+)', r'\1___DECIMAL___\2', protected)
 
-    # 8. Split on sentence punctuation (. ! ?) followed by space OR on paragraph boundaries (\n\n+)
-    raw_splits = re.split(r'(?<=[.!?])\s+|\n\n+', protected)
+    # 11. Split on sentence punctuation (. ! ?) followed by space OR on paragraph boundaries (\n\n+)
+    raw_splits = re.split(r'(?<=[.!?][\"\'”’\)])\s+|(?<=[.!?])\s+|\n\n+', protected)
     
     sentences = []
     seen_hashes = set()
     for s in raw_splits:
         restored = s.replace('___DOT___', '.').replace('___DECIMAL___', '.').strip()
         
-        # Strip leading markdown header hashes so sentences never have raw "### " text
-        restored = re.sub(r'^#{1,6}\s*', '', restored).strip()
+        # Strip leading bullet/dash markers, markdown header hashes, bold/italic formatting
+        restored = re.sub(r'^[\*\#\_\-\•\s]+|[\*\#\_\-\s]+$', '', restored).strip()
         
         # Strip any rogue consecutive hashes stuck inside words
         restored = re.sub(r'#{2,}', '', restored).strip()
-        
-        # Filter out meta-lines or tiny fragments (< 15 characters)
-        if len(restored) >= 15:
+
+        # Filter out meta-lines, mastheads, or tiny fragments (< 15 characters)
+        if len(restored) >= 15 and not is_metadata_or_masthead(restored):
             norm_key = re.sub(r'[^a-z0-9]', '', restored.lower())[:80]
             if norm_key and norm_key not in seen_hashes:
                 seen_hashes.add(norm_key)
@@ -125,13 +220,17 @@ def split_into_clean_sentences(text: str) -> list:
 
 
 def find_nearest_heading(sentences: list, idx: int) -> Optional[str]:
-    """Search backwards from idx to locate the nearest chapter/section heading."""
-    for i in range(idx, -1, -1):
+    """Search backwards up to 3 sentences from idx to locate the nearest chapter/section heading."""
+    max_lookback = max(0, idx - 3)
+    for i in range(idx, max_lookback - 1, -1):
         s = sentences[i].strip()
         if s.startswith('#'):
-            return s.lstrip('#').strip()
-        if len(s) < 80 and not s.endswith('.') and (s.isupper() or s.istitle()):
-            return s
+            clean_h = s.lstrip('#').strip()
+            if not is_metadata_or_masthead(clean_h) and len(clean_h.split()) >= 2:
+                return clean_h
+        if 15 <= len(s) < 80 and not s.endswith('.') and (s.isupper() or s.istitle() or re.match(r'^\d+[\.\)]\s+[A-Z]', s)):
+            if not is_metadata_or_masthead(s) and len(s.split()) >= 2:
+                return s
     return None
 
 @router.post("/process-file", dependencies=[Depends(require_permission(Scope.DOCUMENT_READ))])
@@ -152,8 +251,19 @@ async def xray_process_file(
                 with open(cache_path, "r", encoding="utf-8") as f:
                     cached_result = json.load(f)
                 if isinstance(cached_result, dict) and cached_result.get("sentences"):
-                    print(f"[XRAY CACHE HIT] Hash {file_hash[:10]} returned.")
-                    return cached_result
+                    # Validate cached payload integrity (reject old buggy caches with synthesis failure or mastheads)
+                    is_valid_cache = True
+                    for s_item in cached_result.get("sentences", []):
+                        if s_item.get("is_key_insight"):
+                            p = s_item.get("payload", {})
+                            if "synthesis failed" in str(p.get("deep_dive", "")).lower() or is_metadata_or_masthead(s_item.get("text", "")):
+                                is_valid_cache = False
+                                break
+                    if is_valid_cache:
+                        print(f"[XRAY CACHE HIT] Hash {file_hash[:10]} returned.")
+                        return cached_result
+                    else:
+                        print(f"[XRAY CACHE INVALIDATED] Stale/invalid cache found under {file_hash[:10]}, reprocessing fresh.")
             except Exception as c_err:
                 print(f"[XRAY CACHE READ ERROR] {c_err}")
 
@@ -195,9 +305,11 @@ async def xray_process_file(
             clean_sentences = [extracted_text.strip()[:600]]
 
         # Identify substantive sentences for key insights
-        substantive_indices = [i for i, s in enumerate(clean_sentences) if len(s.split()) >= 8 and not s.strip().startswith('#')]
+        substantive_indices = [i for i, s in enumerate(clean_sentences) if len(s.split()) >= 8 and not s.strip().startswith('#') and not is_metadata_or_masthead(s)]
         if not substantive_indices:
-            substantive_indices = [i for i, s in enumerate(clean_sentences) if len(s.split()) >= 4 and not s.strip().startswith('#')]
+            substantive_indices = [i for i, s in enumerate(clean_sentences) if len(s.split()) >= 4 and not s.strip().startswith('#') and not is_metadata_or_masthead(s)]
+        if not substantive_indices:
+            substantive_indices = [i for i, s in enumerate(clean_sentences) if not is_metadata_or_masthead(s)]
         if not substantive_indices:
             substantive_indices = list(range(len(clean_sentences)))
             
@@ -315,20 +427,21 @@ async def xray_process_file(
                 if not client:
                     return {}
                 
+                subj_label = (subject or "General Studies").capitalize()
                 num_terms = max(blue_budget, 5) if total_substantive >= 6 else blue_budget
-                dict_prompt = f"""You are a strict UPSC Professor.
+                dict_prompt = f"""You are a strict UPSC {subj_label} Professor.
 Given this extracted document text:
 ---
 {extracted_text[:5000]}
 ---
-Extract the overarching document title.
-Then extract exactly {num_terms} highly specific, rare (1-3 words) statutory/technical/political entities actually present in this text that a UPSC aspirant must know. Only extract substantive UPSC entities directly from this text. Do NOT include generic words.
+Extract the overarching academic topic, primary headline, or document title (e.g. 'Chandrayaan-3 Lunar South Pole Landing' or 'National Disaster Mitigation Framework' rather than just a generic newspaper name).
+Then extract exactly {num_terms} highly specific, rare (1-3 words) {subj_label}-focused statutory/technical/institutional entities actually present in this text that a UPSC aspirant studying {subj_label} must know. Only extract substantive UPSC entities directly from this text through the {subj_label} syllabus lens. Do NOT include generic words.
 Return ONLY valid JSON matching this schema:
 {{
-  "document_title": "The Title",
+  "document_title": "The Academic Title / Headline",
   "dictionary": [
-    {{"word": "Term1", "meaning": "Short 1 sentence UPSC definition of Term1"}},
-    {{"word": "Term2", "meaning": "Short 1 sentence UPSC definition of Term2"}}
+    {{"word": "Term1", "meaning": "Short 1 sentence UPSC definition of Term1 in the context of {subj_label}"}},
+    {{"word": "Term2", "meaning": "Short 1 sentence UPSC definition of Term2 in the context of {subj_label}"}}
   ]
 }}
 """

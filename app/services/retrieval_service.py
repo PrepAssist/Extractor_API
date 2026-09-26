@@ -163,6 +163,7 @@ class RetrievalService:
                     vector=vector,
                     top_k=top_k,
                     include_metadata=True,
+                    filter=filter_dict if filter_dict else None,
                     namespace=settings.XRAY_NAMESPACE
                 )
                 matches = getattr(search_results, "matches", None)
@@ -171,6 +172,22 @@ class RetrievalService:
                 elif matches is None:
                     matches = []
 
+                # Fallback: If subject filter yields 0 matches, query unfiltered reference materials
+                if not matches and filter_dict:
+                    fallback_results = index.query(
+                        vector=vector,
+                        top_k=top_k,
+                        include_metadata=True,
+                        namespace=settings.XRAY_NAMESPACE
+                    )
+                    fb_matches = getattr(fallback_results, "matches", None)
+                    if fb_matches is None and isinstance(fallback_results, dict):
+                        matches = fallback_results.get("matches", [])
+                    elif fb_matches is not None:
+                        matches = fb_matches
+                    else:
+                        matches = []
+
                 duration = (time.perf_counter() - t0) * 1000
 
                 print("[PINECONE XRAY RETRIEVAL LOG]")
@@ -178,6 +195,7 @@ class RetrievalService:
                 print(f"  - Namespace: '{settings.XRAY_NAMESPACE}'")
                 print(f"  - Embedding Dimension: {len(vector)}")
                 print(f"  - Top K: {top_k}")
+                print(f"  - Filter Applied: {filter_dict if filter_dict else 'None'}")
                 print(f"  - Retrieved Chunks: {len(matches)}")
                 print(f"  - Response Time: {duration:.2f} ms")
 
