@@ -42,13 +42,16 @@ async def xray_query(req: XRayQueryRequest):
         traceback.print_exc()
         raise HTTPException(status_code=500, detail='Internal X-Ray Engine Failure')
 
+from app.parsers.image import clean_ocr_hallucinations
+
 XRAY_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "cache_storage")
 os.makedirs(XRAY_CACHE_DIR, exist_ok=True)
 
 def deduplicate_paragraphs(text: str) -> str:
-    """Deduplicate repeated identical or near-identical paragraphs across OCR text."""
+    """Deduplicate repeated identical or near-identical paragraphs and strip OCR repetition loops."""
     if not text:
         return ""
+    text = clean_ocr_hallucinations(text)
     paras = text.split('\n\n')
     seen_paras = set()
     unique_paras = []
@@ -149,12 +152,39 @@ def is_metadata_or_masthead(text: str) -> bool:
 
     return False
 
+def strip_masthead_lines(text: str) -> str:
+    """Strip newspaper mastheads, date lines, publication metadata line by line."""
+    if not text:
+        return ""
+    lines = text.split('\n')
+    cleaned = []
+    for l in lines:
+        clean_l = re.sub(r'[\*\#\_]+', ' ', l.strip()).strip()
+        cl = clean_l.lower()
+        if not cl:
+            continue
+        # Specific fast checks for newspaper domains & masthead lines
+        if re.search(r'\b(?:hindustantimes\.com|epaper\.|timesofindia|thehindu|financialexpress\.com|livemint\.com|indianexpress)\b', cl):
+            continue
+        if re.search(r'\b(?:first\s+voice\.?\s*last\s+word|read\s+to\s+lead|all\s+rights\s+reserved|rni\s+no|postal\s+regn|vol\.?\s*[ivxlcdm\d]+|pages?\s*\(in)\b', cl):
+            continue
+        if re.search(r'^(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*,\s*)?(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{1,2})\s+\d{1,2},?\s+\d{4}', cl):
+            continue
+        if re.search(r'^(?:new\s+delhi|delhi|mumbai|bengaluru|chennai|kolkata|hyderabad|ahmedabad|chandigarh|pune|noida|gurugram)(?:\s*[\/\-]\s*\w+)?$', cl):
+            continue
+        if re.search(r'^(?:sensex|nifty|gold|brent)\b', cl):
+            continue
+        if is_metadata_or_masthead(l):
+            continue
+        cleaned.append(l)
+    return '\n'.join(cleaned)
+
 def split_into_clean_sentences(text: str) -> list:
     """Split text into full sentences while protecting legal citations, initials, decimals, and UPSC abbreviations."""
     if not text:
         return []
     
-    clean_text = text.strip()
+    clean_text = strip_masthead_lines(text.strip())
     
     # 0. Strip markdown image tags & captions (e.g. ![caption](url) or *(Image of ...)*)
     clean_text = re.sub(r'!\[.*?\](?:\(.*?\))?', '', clean_text)
@@ -439,13 +469,13 @@ Given this extracted document text:
 {extracted_text[:5000]}
 ---
 Extract the overarching academic topic, primary headline, or document title (e.g. 'Chandrayaan-3 Lunar South Pole Landing' or 'National Disaster Mitigation Framework' rather than just a generic newspaper name).
-Then extract exactly {num_terms} highly specific, rare (1-3 words) {subj_label}-focused statutory/technical/institutional entities actually present in this text that a UPSC aspirant studying {subj_label} must know. Only extract substantive UPSC entities directly from this text through the {subj_label} syllabus lens. Do NOT include generic words.
+Then extract exactly {num_terms} highly specific, rare SINGLE-WORD (strictly 1 single word each, NEVER multi-word phrases) vocabulary/statutory/technical words actually present in this text that a UPSC aspirant studying {subj_label} must know (e.g. 'deputation', 'grant', 'moratorium', 'sovereignty', 'disinvestment', 'prerogative', 'contempt'). Do NOT extract multi-word names or phrases.
 Return ONLY valid JSON matching this schema:
 {{
   "document_title": "The Academic Title / Headline",
   "dictionary": [
-    {{"word": "Term1", "meaning": "Short 1 sentence UPSC definition of Term1 in the context of {subj_label}"}},
-    {{"word": "Term2", "meaning": "Short 1 sentence UPSC definition of Term2 in the context of {subj_label}"}}
+    {{"word": "SingleWord1", "meaning": "Short 1 sentence UPSC definition of SingleWord1 in the context of {subj_label}"}},
+    {{"word": "SingleWord2", "meaning": "Short 1 sentence UPSC definition of SingleWord2 in the context of {subj_label}"}}
   ]
 }}
 """
@@ -485,7 +515,8 @@ Return ONLY valid JSON matching this schema:
         for d in raw_dict_list:
             if isinstance(d, dict) and d.get("word") and d.get("meaning"):
                 w = d["word"].strip()
-                if w.lower() not in seen_words and len(w) >= 2:
+                # Strictly enforce single-word only (no multi-word phrases)
+                if len(w.split()) == 1 and len(w) >= 3 and w.lower() not in seen_words:
                     seen_words.add(w.lower())
                     clean_dictionary.append({"word": w, "meaning": d["meaning"].strip()})
                     if len(clean_dictionary) >= blue_budget:
