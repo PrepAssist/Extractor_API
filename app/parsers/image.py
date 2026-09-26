@@ -1,3 +1,4 @@
+import re
 import os
 import io
 from pathlib import Path
@@ -6,6 +7,75 @@ from app.document.builder import build_document
 from google import genai
 from google.genai import types as genai_types
 from app.config import settings
+
+
+def clean_ocr_hallucinations(text: str) -> str:
+    """Detect and remove autoregressive repetition loops, duplicated sentences/paragraphs, and cutoff artifacts from OCR."""
+    if not text:
+        return ""
+
+    # Strip code fences if present
+    if text.startswith("```markdown"):
+        text = text[len("```markdown"):].strip()
+    if text.startswith("```"):
+        text = text[3:].strip()
+    if text.endswith("```"):
+        text = text[:-3].strip()
+
+    # 1. Clean line-by-line consecutive duplicate lines
+    lines = text.split('\n')
+    cleaned_lines = []
+    last_line = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped and stripped.lower() == (last_line.lower() if last_line else None):
+            continue
+        cleaned_lines.append(line)
+        if stripped:
+            last_line = stripped
+    text = '\n'.join(cleaned_lines)
+
+    # 2. Cycle / Substring repetition detection
+    # If any substring of length 20 to 500 repeats 2+ times consecutively, replace with 1 instance
+    for phrase_len in range(500, 20, -1):
+        pattern = re.compile(r'(.{' + str(phrase_len) + r'})\1+', re.DOTALL)
+        while True:
+            match = pattern.search(text)
+            if not match:
+                break
+            rep_block = match.group(0)
+            single_instance = match.group(1)
+            text = text.replace(rep_block, single_instance)
+
+    # 3. Repeated phrase / sentence loop detection across delimiters
+    paragraphs = text.split('\n\n')
+    cleaned_paras = []
+    for para in paragraphs:
+        sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', para) if s.strip()]
+        seen_sentences = set()
+        kept_sentences = []
+        for s in sentences:
+            s_norm = re.sub(r'[^a-zA-Z0-9]', '', s.lower())
+            if len(s_norm) >= 15:
+                if s_norm in seen_sentences:
+                    continue
+                seen_sentences.add(s_norm)
+            kept_sentences.append(s)
+        
+        para_text = ' '.join(kept_sentences)
+        para_text = re.sub(r'\bNo\.\s*Date:', 'Date:', para_text)
+        para_text = re.sub(r'\s{2,}', ' ', para_text).strip()
+        if para_text:
+            cleaned_paras.append(para_text)
+
+    text = '\n\n'.join(cleaned_paras)
+
+    # 4. Remove unclosed / trailing cutoffs at the end of the text (e.g. '**Date', 'Date:', incomplete token cutoffs)
+    text = re.sub(r'(\*\*|\#\#|\bDate:?|\bNo\.?|\bRef\.?)[^\n]{0,20}$', '', text).strip()
+    if text.count('**') % 2 == 1:
+        text = re.sub(r'\*\*[^*]*$', '', text).strip()
+
+    return text.strip()
 
 
 def extract_image(file_path: str):
@@ -34,20 +104,20 @@ def extract_image(file_path: str):
             from app.services.llm_service import _get_genai_client, get_safe_genai_config
             client = _get_genai_client() or genai.Client(api_key=api_key)
             GENERAL_OCR_PROMPT = (
-                "You are an expert OCR transcription engine. "
-                "Your task is to transcribe ALL text from this image comprehensively, completely, and accurately into clean Markdown.\n\n"
+                "You are an expert OCR transcription engine.\n"
+                "Your task is to transcribe all visible text from this image accurately and cleanly into Markdown.\n\n"
                 "CRITICAL TRANSCRIPTION RULES:\n"
-                "1. Transcribe EVERY single article, column, section, box, and paragraph across the entire image from left to right, top to bottom.\n"
-                "2. Do NOT stop after the first article or column. Continue until 100% of all articles, news stories, and features across all columns are fully transcribed.\n"
-                "3. Use Markdown headings (e.g. `### Article Title`) to clearly separate distinct articles and sections.\n"
-                "4. Do NOT output markdown image tags like `![...](...)` or image placeholders. Only output transcribed textual content.\n"
-                "5. Do NOT summarize or omit anything. Output the full verbatim transcription.\n"
-                "6. NEVER repeat sentences or enter a repetition loop. Transcribe each paragraph once and immediately move to the next headline or column."
+                "1. Transcribe each visible article, section, column, table, or notice box from top to bottom, left to right.\n"
+                "2. Transcribe each paragraph, sentence, and section EXACTLY ONCE.\n"
+                "3. Use Markdown headings (e.g. `### Title`) to separate distinct articles or sections.\n"
+                "4. Do NOT output markdown image tags like `![...](...)` or image placeholders.\n"
+                "5. Do NOT summarize or omit text. Output verbatim transcription.\n"
+                "6. STOP IMMEDIATELY once all visible text in the image has been transcribed. NEVER repeat previously transcribed sentences, notices, or paragraphs. NEVER enter an infinite generation loop."
             )
             cfg = get_safe_genai_config(temperature=0.1, max_output_tokens=8192)
             
             # Active Gemini 2.5 series models
-            models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"]
+            models_to_try = ["gemini-2.5-flash", "gemini-2.5-pro"]
             for model_name in models_to_try:
                 try:
                     response = client.models.generate_content(
@@ -59,19 +129,15 @@ def extract_image(file_path: str):
                         config=cfg
                     )
                     raw_text = response.text.strip() if response and response.text else ""
-                    if raw_text and len(raw_text) >= 100:
-                        extracted_text = raw_text
+                    if raw_text and len(raw_text) >= 5:
+                        extracted_text = clean_ocr_hallucinations(raw_text)
                         break
                 except Exception as m_err:
                     print(f"[image.py] Vision model {model_name} failed: {m_err}")
                     continue
 
-            if extracted_text.startswith("```markdown"):
-                extracted_text = extracted_text[len("```markdown"):].strip()
-            if extracted_text.startswith("```"):
-                extracted_text = extracted_text[3:].strip()
-            if extracted_text.endswith("```"):
-                extracted_text = extracted_text[:-3].strip()
+            if extracted_text:
+                extracted_text = clean_ocr_hallucinations(extracted_text)
         except Exception as e:
             print(f"[image.py] Gemini Vision extraction failed: {e}")
             
@@ -95,7 +161,7 @@ def extract_image(file_path: str):
                             {
                                 "role": "user",
                                 "content": [
-                                    {"type": "text", "text": "Extract all text from this image comprehensively into clean Markdown across all columns."},
+                                    {"type": "text", "text": "Extract all text from this image cleanly into Markdown. Transcribe each section once and stop when complete. Do not repeat text."},
                                     {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64_img}"}}
                                 ]
                             }
@@ -106,7 +172,8 @@ def extract_image(file_path: str):
                 )
                 if or_resp.status_code == 200:
                     or_data = or_resp.json()
-                    extracted_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    raw_or_text = or_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    extracted_text = clean_ocr_hallucinations(raw_or_text)
             except Exception as or_err:
                 print(f"[image.py] OpenRouter Vision fallback failed: {or_err}")
 
