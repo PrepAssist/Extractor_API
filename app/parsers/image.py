@@ -34,12 +34,14 @@ def extract_image(file_path: str):
             from app.services.llm_service import _get_genai_client, get_safe_genai_config
             client = _get_genai_client() or genai.Client(api_key=api_key)
             GENERAL_OCR_PROMPT = (
-                "You are a highly accurate OCR engine. "
-                "Your task is to extract ALL text from this image exactly as it appears. "
-                "Meticulously preserve the layout, structure, columns, headers, and paragraphs using clean Markdown. "
-                "Do not summarize, do not omit anything, and do not add any conversational filler. "
-                "If it is a newspaper or multi-column document, ensure articles and paragraphs are logically grouped and ordered. "
-                "Just return the extracted markdown text."
+                "You are an expert OCR transcription engine. "
+                "Your task is to transcribe ALL text from this image comprehensively, completely, and accurately into clean Markdown.\n\n"
+                "CRITICAL TRANSCRIPTION RULES:\n"
+                "1. Transcribe EVERY single article, column, section, box, and paragraph across the entire image from left to right, top to bottom.\n"
+                "2. Do NOT stop after the first article or column. Continue until 100% of all articles, news stories, and features across all columns are fully transcribed.\n"
+                "3. Use Markdown headings (e.g. `### Article Title`) to clearly separate distinct articles and sections.\n"
+                "4. Do NOT output markdown image tags like `![...](...)` or image placeholders. Only output transcribed textual content.\n"
+                "5. Do NOT summarize or omit anything. Output the full verbatim transcription."
             )
             cfg = get_safe_genai_config(temperature=0.1, max_output_tokens=8192)
             
@@ -56,7 +58,7 @@ def extract_image(file_path: str):
                         config=cfg
                     )
                     extracted_text = response.text.strip() if response and response.text else ""
-                    if extracted_text:
+                    if extracted_text and len(extracted_text) >= 100:
                         break
                 except Exception as m_err:
                     print(f"[image.py] Vision model {model_name} failed: {m_err}")
