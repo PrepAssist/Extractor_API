@@ -252,7 +252,7 @@ async def save_note(note: CloudNoteBase, background_tasks: BackgroundTasks):
         normalized_tags = [t.lstrip('#').lower().strip() for t in (note.tags or []) if t.strip()]
         
         active_updates = []
-        if normalized_tags and not note.disableUpdates:
+        if normalized_tags and not note.disableUpdates and not note.isStaged:
             active_updates = await asyncio.to_thread(
                 run_check_topic_updates,
                 normalized_tags,

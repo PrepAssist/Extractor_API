@@ -30,7 +30,32 @@ class EmbeddingService:
             )
             return response.embeddings[0].values
         except Exception as e:
-            print(f"[EmbeddingService] Warning: Vector embedding failed ({e}). Using zero-vector fallback.")
+            print(f"[EmbeddingService] Gemini embedding failed ({e}). Attempting OpenRouter fallback...")
+            openrouter_key = os.environ.get("OPENROUTER_API_KEY") or settings.OPENROUTER_API_KEY
+            if openrouter_key:
+                try:
+                    import httpx
+                    with httpx.Client(timeout=15.0) as http_client:
+                        res = http_client.post(
+                            "https://openrouter.ai/api/v1/embeddings",
+                            headers={
+                                "Authorization": f"Bearer {openrouter_key}",
+                                "Content-Type": "application/json"
+                            },
+                            json={
+                                "model": "text-embedding-3-large",
+                                "input": query[:8000],
+                                "dimensions": dimensionality or 3072
+                            }
+                        )
+                        if res.status_code == 200:
+                            data = res.json()
+                            vals = data.get("data", [{}])[0].get("embedding")
+                            if vals and len(vals) == (dimensionality or 3072):
+                                return vals
+                except Exception as or_err:
+                    print(f"[EmbeddingService] OpenRouter fallback failed: {or_err}")
+
             return [0.0] * (dimensionality or 768)
 
     def embed_batch(self, queries: List[str], model_name: Optional[str] = None, dimensionality: int = 768) -> List[List[float]]:
