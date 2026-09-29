@@ -22,6 +22,9 @@ def clean_ocr_hallucinations(text: str) -> str:
     if text.endswith("```"):
         text = text[:-3].strip()
 
+    # Strip conversational OCR preambles
+    text = re.sub(r'^(?:#*\s*)?(?:Here(?:\'s|’s|\s+is|\s+are|\s+have\s+been)|Below\s+(?:is|are)|Sure!?|Certainly!?|Transcribed\s+text|Text\s+from\s+(?:the\s+)?image)[^\n]*(?:\n+|$)', '', text, flags=re.IGNORECASE)
+
     # 1. Clean line-by-line consecutive duplicate lines
     lines = text.split('\n')
     cleaned_lines = []

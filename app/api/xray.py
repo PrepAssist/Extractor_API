@@ -349,18 +349,14 @@ async def xray_process_file(
             
         total_substantive = len(substantive_indices)
         
-        # User Rule: Minimum 5 Yellow highlights & minimum 5 Blue dictionary terms (when substantive content >= 6)
-        # Blue highlights must strictly be LESS THAN Yellow highlights (blue_budget < yellow_budget).
-        if total_substantive >= 6:
-            # Scale proportionally: 20% of content, minimum 6 (so blue can be >= 5 while blue < yellow)
-            yellow_budget = min(max(6, int(total_substantive * 0.20)), min(25, total_substantive))
-            blue_budget = min(max(5, int(yellow_budget * 0.80)), yellow_budget - 1)
-        elif total_substantive == 5:
-            yellow_budget = 5
-            blue_budget = 4
+        # User Rule: Strictly minimum 5 Yellow highlights & minimum 5 Blue dictionary terms
+        # Hierarchy: Yellow count >= Blue count at all times (blue_budget <= yellow_budget)
+        if total_substantive >= 5:
+            yellow_budget = min(max(5, int(total_substantive * 0.20)), min(25, total_substantive))
+            blue_budget = min(max(5, int(yellow_budget * 0.80)), yellow_budget)
         elif total_substantive > 1:
             yellow_budget = total_substantive
-            blue_budget = max(1, total_substantive - 1)
+            blue_budget = min(yellow_budget, max(1, total_substantive))
         else:
             yellow_budget = total_substantive
             blue_budget = 1
@@ -523,7 +519,7 @@ Return ONLY valid JSON matching this schema:
                         break
         
         # Enforce blue highlights count is strictly less than yellow highlights count
-        max_allowed_blue = max(1, len(yellow_sentences_list) - 1) if len(yellow_sentences_list) > 1 else 1
+        max_allowed_blue = len(yellow_sentences_list)
         dictionary_list = clean_dictionary[:max_allowed_blue]
         short_blue_terms = [d.get("word") for d in dictionary_list if isinstance(d, dict) and d.get("word")]
         
