@@ -7,28 +7,57 @@ from app.config.settings import settings
 
 async def generate_upsc_identity(text: str) -> list[float]:
     api_key = settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
-    if not api_key:
-        raise Exception("Missing Native Google API Credentials.")
     
     task_text = f"Represent this UPSC academic sentence for retrieval: {text}"
-    # gemini-embedding-001 natively supports outputDimensionality 3072 on v1 API
-    url = f"https://generativelanguage.googleapis.com/v1/models/gemini-embedding-001:embedContent?key={api_key}"
     
-    async with httpx.AsyncClient() as client:
-        response = await client.post(url, json={
-            "model": "models/gemini-embedding-001",
-            "content": {"parts": [{"text": task_text}]},
-            "outputDimensionality": 3072
-        })
-        
-        if response.status_code != 200:
-            raise Exception(f"Native Embedding Fetch Failed: {response.text[:100]}")
-            
-        data = response.json()
-        values = data.get("embedding", {}).get("values")
-        if not values:
-            raise Exception("No vector sequences extracted natively.")
-        return values
+    # 1. Primary: Gemini embedding-001 (3072d)
+    if api_key:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1/models/gemini-embedding-001:embedContent?key={api_key}"
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.post(url, json={
+                    "model": "models/gemini-embedding-001",
+                    "content": {"parts": [{"text": task_text}]},
+                    "outputDimensionality": 3072
+                })
+                if response.status_code == 200:
+                    data = response.json()
+                    values = data.get("embedding", {}).get("values")
+                    if values and len(values) == 3072:
+                        return values
+                else:
+                    print(f"[Embedding Warning] Gemini returned HTTP {response.status_code}: {response.text[:80]}. Falling back to OpenRouter...")
+        except Exception as gemini_err:
+            print(f"[Embedding Warning] Gemini embedding error: {gemini_err}. Falling back to OpenRouter...")
+
+    # 2. Fallback: OpenRouter text-embedding-3-large (3072d)
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY") or settings.OPENROUTER_API_KEY
+    if openrouter_key:
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                response = await client.post(
+                    "https://openrouter.ai/api/v1/embeddings",
+                    headers={
+                        "Authorization": f"Bearer {openrouter_key}",
+                        "Content-Type": "application/json"
+                    },
+                    json={
+                        "model": "text-embedding-3-large",
+                        "input": text[:8000],
+                        "dimensions": 3072
+                    }
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    values = data.get("data", [{}])[0].get("embedding")
+                    if values and len(values) == 3072:
+                        return values
+                else:
+                    print(f"[Embedding Warning] OpenRouter embedding returned HTTP {response.status_code}: {response.text[:80]}")
+        except Exception as or_err:
+            print(f"[Embedding Warning] OpenRouter embedding error: {or_err}")
+
+    raise Exception("Embedding generation failed across both Gemini and OpenRouter.")
 
 async def process_vectorize_note(note_id: str):
     print(f"[RAG SYNC] Starting background vectorization for note {note_id}...")

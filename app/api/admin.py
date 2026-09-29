@@ -97,7 +97,7 @@ OUTPUT ONLY A VALID JSON ARRAY. Format: [{{"id": 0, "snippet": "Specific metadat
         api_key = os.environ.get("OPENROUTER_API_KEY") or settings.OPENROUTER_API_KEY
         if not api_key:
             print("[RAG Sync Warning] OPENROUTER_API_KEY not found - fallback to semantic matches")
-            return [ {**m, "excerpt": m.get("excerpt", "")[:300] + "..."} for m in potential_matches[:3] ]
+            return [ {**m, "excerpt": m.get("excerpt", "")[:300] + "..."} for m in potential_matches[:5] ]
             
         async with httpx.AsyncClient(timeout=10.0) as client:
             res = await client.post("https://openrouter.ai/api/v1/chat/completions", headers={
@@ -111,7 +111,7 @@ OUTPUT ONLY A VALID JSON ARRAY. Format: [{{"id": 0, "snippet": "Specific metadat
             
             if res.status_code != 200:
                 print(f"[AI Verification Failed] HTTP {res.status_code} - fallback to semantic matches")
-                return [ {**m, "excerpt": m.get("excerpt", "")[:300] + "..."} for m in potential_matches[:3] ]
+                return [ {**m, "excerpt": m.get("excerpt", "")[:300] + "..."} for m in potential_matches[:5] ]
                 
             data = res.json()
             raw_output = data.get("choices", [{}])[0].get("message", {}).get("content", "[]")
@@ -126,15 +126,17 @@ OUTPUT ONLY A VALID JSON ARRAY. Format: [{{"id": 0, "snippet": "Specific metadat
                 
             if not isinstance(verified_ids, list) or not verified_ids:
                 print(f"[RAG DEBUG] AI Verification rejected matches or failed. Falling back to semantic matches.")
-                return [ {**m, "excerpt": m.get("excerpt", "")[:150] + "..."} for m in potential_matches ]
+                return [ {**m, "excerpt": m.get("excerpt", "")[:150] + "..."} for m in potential_matches[:5] ]
                 
             unique_indexes = set()
             final_verified = []
             
             for v in verified_ids:
                 v_id = v.get("id")
-                snippet = v.get("snippet", "")
+                snippet = (v.get("snippet", "") or "").strip()
                 if isinstance(v_id, int) and 0 <= v_id < len(potential_matches):
+                    if not snippet:
+                        snippet = potential_matches[v_id].get("excerpt", "")
                     if v_id not in unique_indexes:
                         unique_indexes.add(v_id)
                         new_match = potential_matches[v_id].copy()
@@ -150,11 +152,14 @@ OUTPUT ONLY A VALID JSON ARRAY. Format: [{{"id": 0, "snippet": "Specific metadat
             
     except Exception as e:
         print("[AI Verification Exception Failed]", e)
-        return [ {**m, "excerpt": m.get("excerpt", "")[:150] + "..."} for m in potential_matches[:3] ]
+        return [ {**m, "excerpt": m.get("excerpt", "")[:150] + "..."} for m in potential_matches[:5] ]
 
 class RagSyncRequest(BaseModel):
     sessionId: Optional[str] = None
     trigger: Optional[str] = 'manual'
+    forceReSync: Optional[bool] = False
+    batchSize: Optional[int] = None
+    targetNoteId: Optional[str] = None
 
 @router.post("/rag-sync")
 async def rag_sync_endpoint(req: RagSyncRequest):
@@ -218,9 +223,12 @@ async def rag_sync_endpoint(req: RagSyncRequest):
             if d.get("id") and d.get("isStaged") is True and not str(d.get("title", "")).lower().startswith("[extracted]") and not str(d.get("title", "")).lower().startswith("[extracting]")
         )
         
-        force_resync = getattr(req, "forceReSync", False) or getattr(req, "force", False) or False
+        target_note_id = getattr(req, "targetNoteId", None)
+        force_resync = getattr(req, "forceReSync", False) or getattr(req, "force", False) or bool(target_note_id)
 
-        if force_resync:
+        if target_note_id:
+            all_master_notes = [d for d in raw_docs if d.get("id") == target_note_id]
+        elif force_resync:
             all_master_notes = [
                 d for d in raw_docs
                 if not d.get("isStaged") 
@@ -350,6 +358,18 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                                 
                                 if not real_content or real_content.strip() == "...":
                                     continue
+                                
+                                cf_created = cf_data.get("createdAt")
+                                item_ts = 0
+                                if cf_created and hasattr(cf_created, "timestamp"):
+                                    item_ts = int(cf_created.timestamp() * 1000)
+                                elif isinstance(cf_created, (int, float)):
+                                    item_ts = int(cf_created if cf_created > 1e11 else cf_created * 1000)
+                                elif date_str:
+                                    try:
+                                        item_ts = int(datetime.strptime(str(date_str)[:10], "%Y-%m-%d").timestamp() * 1000)
+                                    except:
+                                        item_ts = 0
                                     
                                 matched_news.append({
                                     "title": real_title,
@@ -359,7 +379,8 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                                     "imageUrl": cf_data.get("imageUrl") or payload.get("imageUrl") or payload.get("fileUrl"),
                                     "id": doc_id,
                                     "content": str(real_content),
-                                    "type": "news"
+                                    "type": "news",
+                                    "timestamp": item_ts
                                 })
                                 
                         # 2. Only raw notes uploaded by that specific user from cloud-vault (strictly excluding extracted notes / other users)
@@ -378,21 +399,45 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                             print(f"  🔍 [{note.get('title','')[:25]}] vault query returned {len(raw_matches)} results | valid_raw_ids={len(valid_raw_note_ids)}")
                             for res in raw_matches[:5]:
                                 print(f"     match: id={res.get('id')} score={res.get('score',0):.3f} inValid={res.get('id') in valid_raw_note_ids} title={res.get('metadata',{}).get('title','')[:30]}")
+
+                            vault_matches = personal_vault_query.get("matches", [])
+                            adaptive_threshold = 0.30
+
+                            # Step 1: Laya Minimum 3 Raw Notes Guarantee — adaptively relax threshold down to 0.20 if needed
+                            while adaptive_threshold >= 0.20:
+                                candidate_bases = set()
+                                for res in vault_matches:
+                                    if res.get("score", 0) >= adaptive_threshold:
+                                        raw_id = res.get("id", "")
+                                        base_id = raw_id.split("_chunk_")[0]
+                                        if base_id == note.get("id") or base_id not in valid_raw_note_ids:
+                                            continue
+                                        payload = res.get("metadata", {})
+                                        vault_title = str(payload.get("title", ""))
+                                        if "[extracted]" in vault_title.lower() or "[extracting]" in vault_title.lower():
+                                            continue
+                                        candidate_bases.add(base_id)
+                                if len(candidate_bases) >= 3 or adaptive_threshold <= 0.20:
+                                    break
+                                adaptive_threshold = round(adaptive_threshold - 0.02, 2)
+
+                            # Step 2: Group chunks without duplication
                             grouped_chunks = {}
-                            for res in personal_vault_query.get("matches", []):
-                                if res.get("score", 0) < 0.30:
+                            seen_chunk_ids = set()
+                            for res in vault_matches:
+                                if res.get("score", 0) < adaptive_threshold:
                                     continue
                                 raw_id = res.get("id", "")
+                                if raw_id in seen_chunk_ids:
+                                    continue
                                 base_id = raw_id.split("_chunk_")[0]
-                                
                                 if base_id == note.get("id") or base_id not in valid_raw_note_ids:
                                     continue
-                                    
                                 payload = res.get("metadata", {})
                                 vault_title = str(payload.get("title", ""))
                                 if "[extracted]" in vault_title.lower() or "[extracting]" in vault_title.lower():
                                     continue
-                                    
+                                seen_chunk_ids.add(raw_id)
                                 if base_id not in grouped_chunks:
                                     grouped_chunks[base_id] = []
                                 grouped_chunks[base_id].append(res)
@@ -473,8 +518,23 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                         print("Pinecone Query error:", pinecone_err)
                         
                     ignored_set = set(note.get("ignoredUpdateIds", []))
-                    valid_personal = [m for m in matched_vault if m.get("id") not in ignored_set][:3]
-                    valid_news = [m for m in matched_news if m.get("id") not in ignored_set][:3]
+                    last_ignored_time = note.get("lastIgnoredTimestamp", 0)
+
+                    # Laya Point-in-Time Ignore Filter for Current Affairs news
+                    def is_news_valid(item):
+                        if item.get("id") in ignored_set:
+                            return False
+                        if last_ignored_time and last_ignored_time > 0:
+                            ts = item.get("timestamp", 0)
+                            if ts and ts <= last_ignored_time:
+                                return False
+                        return True
+
+                    # Laya Minimum 3 Raw Notes Guarantee: Take at least 3 raw notes whenever available (min 3, up to 5)
+                    unignored_vault = [m for m in matched_vault if m.get("id") not in ignored_set]
+                    min_raw_count = max(3, min(5, len(unignored_vault)))
+                    valid_personal = unignored_vault[:min_raw_count]
+                    valid_news = [m for m in matched_news if is_news_valid(m)][:5]
                     
                     verified_news = []
                     if valid_news:
@@ -497,12 +557,15 @@ async def rag_sync_endpoint(req: RagSyncRequest):
             if not isinstance(existing_updates, list):
                 existing_updates = []
                 
+            note_ignored_set = set(note.get("ignoredUpdateIds", []))
             clean_existing = []
             for u in existing_updates:
                 u_title = str(u.get("title", "")).lower()
                 u_source = str(u.get("source", "")).lower()
                 u_type = u.get("type")
                 if "[community insight]" in u_title or "[global vault]" in u_title or u_source == "current_affairs_sync" or not u_type:
+                    continue
+                if u.get("id") in note_ignored_set:
                     continue
                 clean_existing.append(u)
 
@@ -520,9 +583,12 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                 title = str(item.get("title", "")).lower()
                 return item.get("type") == "vault" or "raw notes" in source or "[personal vault]" in title
 
-            raw_updates = [u for u in unique_updates if is_raw_note_update(u)][:3]
-            news_updates = [u for u in unique_updates if not is_raw_note_update(u)][:3]
+            raw_updates = [u for u in unique_updates if is_raw_note_update(u)][:5]
+            news_updates = [u for u in unique_updates if not is_raw_note_update(u)][:5]
             unique_updates = raw_updates + news_updates
+
+            for u in unique_updates:
+                u.pop("timestamp", None)
                     
             current_timestamp = int(time.time() * 1000)
             sync_payload = {
