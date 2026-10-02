@@ -52,7 +52,149 @@ class XRayKVCache:
             "expires_at": now + self.ttl
         }
 
+import json
+
 xray_kv_cache = XRayKVCache()
+
+
+class XRaySemanticCache:
+    """Semantic KV cache for X-Ray sentence synthesis using Pinecone similarity search.
+
+    Unlike the exact XRayKVCache, this cache matches queries by MEANING:
+    - "Panchayati Raj System" and "Panchayat Raj in India" resolve to the same cached answer
+    - Handles paraphrases, synonyms, partial rewording of highlighted sentences
+
+    Architecture:
+    - Namespace: 'xray_semantic_cache' in the existing XRAY_INDEX (no new index needed)
+    - Key vector: the already-computed 3072-dim Gemini embedding — zero extra embedding cost
+    - Similarity threshold: 0.92 cosine similarity (tuned for UPSC academic precision)
+    - Filter: subject — prevents cross-subject false positives (History vs Polity)
+    - TTL: 7 days (stored as Unix timestamp in Pinecone metadata)
+    - Metadata cap: each field truncated to stay inside Pinecone's 40KB metadata limit
+
+    Tier position: between Tier 1 (exact KV cache) and Tier 2 (Pinecone RAG + LLM).
+    On a semantic HIT, saves ~300ms Pinecone RAG + ~8s Gemini call entirely.
+    """
+
+    NAMESPACE = "xray_semantic_cache"
+    SIMILARITY_THRESHOLD = 0.92
+    TTL_SECONDS = 7 * 24 * 3600  # 7 days
+    FIELD_CHAR_LIMIT = 900        # Pinecone metadata: keep well below 40KB total per record
+
+    def _get_index(self):
+        """Lazily fetch the Pinecone XRAY index."""
+        try:
+            from app.config.pinecone import get_pinecone
+            from app.config.settings import settings
+            pc = get_pinecone()
+            return pc.Index(settings.XRAY_INDEX)
+        except Exception as e:
+            print(f"[X-Ray Semantic Cache] Pinecone index unavailable: {e}")
+            return None
+
+    def _pack(self, result: Dict[str, Any], subject: Optional[str]) -> Dict[str, str]:
+        """Serialize result into Pinecone-safe metadata (string values, truncated)."""
+        lim = self.FIELD_CHAR_LIMIT
+        return {
+            "type": "xray_semantic_cache",
+            "subject": str(subject or "general").lower()[:50],
+            "deep_dive": str(result.get("deep_dive", ""))[:lim],
+            "current_affairs": str(result.get("current_affairs", ""))[:lim],
+            "history": str(result.get("history", ""))[:lim],
+            "references": str(result.get("references", ""))[:500],
+            "prelims_practice": str(result.get("prelims_practice", ""))[:1000],
+            "match": str(result.get("match", False)),
+            "similarity": str(result.get("similarity", 0.0)),
+            "expires_at": str(int(time.time()) + self.TTL_SECONDS),
+        }
+
+    def _unpack(self, meta: Dict[str, Any]) -> Dict[str, Any]:
+        """Deserialize Pinecone metadata back into a result dict."""
+        return {
+            "deep_dive": meta.get("deep_dive", ""),
+            "current_affairs": meta.get("current_affairs", ""),
+            "history": meta.get("history", ""),
+            "references": meta.get("references", ""),
+            "prelims_practice": meta.get("prelims_practice", ""),
+            "match": meta.get("match", "True") == "True",
+            "similarity": float(meta.get("similarity", 0.0)),
+            "kv_cache_hit": False,
+            "semantic_cache_hit": True,
+        }
+
+    async def get(self, vector: list, subject: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Query Pinecone semantic cache. Returns None on miss or expired TTL."""
+        if not vector:
+            return None
+        try:
+            index = await asyncio.to_thread(self._get_index)
+            if index is None:
+                return None
+
+            query_filter = {"type": {"$eq": "xray_semantic_cache"}}
+            if subject:
+                query_filter["subject"] = {"$eq": str(subject).lower()[:50]}
+
+            res = await asyncio.to_thread(
+                lambda: index.query(
+                    vector=vector,
+                    top_k=1,
+                    namespace=self.NAMESPACE,
+                    filter=query_filter,
+                    include_metadata=True
+                )
+            )
+
+            matches = res.get("matches") or []
+            if not matches:
+                return None
+
+            top = matches[0]
+            score = top.get("score", 0.0)
+            if score < self.SIMILARITY_THRESHOLD:
+                print(f"[X-Ray Semantic Cache] MISS — top similarity {score:.4f} < threshold {self.SIMILARITY_THRESHOLD}")
+                return None
+
+            meta = top.get("metadata") or {}
+            expires_at = int(meta.get("expires_at", 0))
+            if time.time() > expires_at:
+                print(f"[X-Ray Semantic Cache] EXPIRED entry (similarity {score:.4f}) — TTL exceeded")
+                return None
+
+            print(f"[X-Ray Semantic Cache] HIT — similarity {score:.4f} >= {self.SIMILARITY_THRESHOLD} (subject={subject}) → 0ms LLM overhead")
+            return self._unpack(meta)
+
+        except Exception as e:
+            print(f"[X-Ray Semantic Cache] get() error (non-fatal, falling through): {e}")
+            return None
+
+    async def set(self, vector: list, result: Dict[str, Any], subject: Optional[str] = None, sentence: Optional[str] = None) -> None:
+        """Upsert a new semantic cache entry into Pinecone."""
+        if not vector or not result:
+            return
+        try:
+            index = await asyncio.to_thread(self._get_index)
+            if index is None:
+                return
+
+            # Use a SHA-256 of the vector's first 32 floats as a deterministic ID
+            vec_id_raw = "|".join(f"{v:.6f}" for v in vector[:32])
+            vec_id = "sc_" + hashlib.sha256(vec_id_raw.encode()).hexdigest()[:32]
+
+            metadata = self._pack(result, subject)
+
+            await asyncio.to_thread(
+                lambda: index.upsert(
+                    vectors=[{"id": vec_id, "values": vector, "metadata": metadata}],
+                    namespace=self.NAMESPACE
+                )
+            )
+            print(f"[X-Ray Semantic Cache] STORED entry id={vec_id[:16]}... subject={subject} (7-day TTL)")
+        except Exception as e:
+            print(f"[X-Ray Semantic Cache] set() error (non-fatal): {e}")
+
+
+xray_semantic_cache = XRaySemanticCache()
 
 class XRayWorkflow:
     async def execute(
@@ -98,8 +240,17 @@ class XRayWorkflow:
         else:
             print(f"[X-Ray Workflow] Phase 1: Reused batch embedding ({len(vector)} dims) [0ms overhead].")
 
-        
-        # 2. Retrieval Service (Fetch Top 10)
+        # 1.5. Semantic Cache Check (Pinecone similarity search — 0 extra embedding cost)
+        # Checks the 'xray_semantic_cache' namespace using the already-computed vector.
+        # A hit returns a semantically equivalent past result without any RAG or LLM call.
+        if vector is not None:
+            semantic_hit = await xray_semantic_cache.get(vector, subject=subject)
+            if semantic_hit:
+                # Also populate the fast exact KV cache so the next identical click is 0ms
+                xray_kv_cache.set(sentence, subject=subject, section_heading=section_heading, data=semantic_hit, local_context=local_context)
+                return semantic_hit
+
+
         t_pinecone_start = time.perf_counter()
         raw_matches = []
         if vector is not None:
@@ -418,6 +569,9 @@ The student has highlighted the following target statement from their uploaded d
             }
             if match_status:
                 xray_kv_cache.set(sentence, subject=subject, section_heading=section_heading, data=final_result, local_context=local_context)
+                # Await semantic cache write so Pinecone propagation completes before response is returned.
+                # This ensures cross-Cloud-Run-instance hits work on the very next request.
+                await xray_semantic_cache.set(vector, final_result, subject=subject, sentence=sentence)
             return final_result
         except Exception as e:
             print("[X-Ray Workflow] Error: Failed to parse XRay JSON:", e)
