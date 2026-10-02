@@ -21,13 +21,15 @@ def _get_genai_client():
         _genai_client_singleton = genai.Client(api_key=key)
     return _genai_client_singleton
 
-def get_safe_genai_config(temperature: float = 0.1, max_output_tokens: int = 2500, response_mime_type: str = "text/plain"):
+def get_safe_genai_config(temperature: float = 0.1, max_output_tokens: int = 2500, response_mime_type: str = "text/plain", system_instruction: str = None):
     from google.genai import types
     kwargs = {
         "temperature": temperature,
         "max_output_tokens": max_output_tokens,
         "response_mime_type": response_mime_type
     }
+    if system_instruction:
+        kwargs["system_instruction"] = system_instruction
     if hasattr(types, "ThinkingConfig"):
         try:
             kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
@@ -42,7 +44,10 @@ def get_safe_genai_config(temperature: float = 0.1, max_output_tokens: int = 250
         return types.GenerateContentConfig(**kwargs)
     except Exception:
         # Fallback to minimal config if any parameter is unsupported in older versions
-        return types.GenerateContentConfig(temperature=temperature)
+        fallback_kwargs = {"temperature": temperature}
+        if system_instruction:
+            fallback_kwargs["system_instruction"] = system_instruction
+        return types.GenerateContentConfig(**fallback_kwargs)
 
 class LLMService:
     async def generate(
@@ -54,10 +59,12 @@ class LLMService:
         if client:
             import asyncio
             
+            is_json = "json" in request.prompt.lower() or (request.system_instruction and "json" in request.system_instruction.lower())
             cfg = get_safe_genai_config(
                 temperature=request.temperature or 0.1,
                 max_output_tokens=request.max_tokens or 2500,
-                response_mime_type="application/json" if "json" in request.prompt.lower() else "text/plain"
+                response_mime_type="application/json" if is_json else "text/plain",
+                system_instruction=request.system_instruction
             )
             
             # Retry loop for transient rate limits or socket hiccups under high concurrency
@@ -85,6 +92,11 @@ class LLMService:
         openrouter_key = os.getenv("OPENROUTER_API_KEY") or ""
         if openrouter_key:
             try:
+                messages = []
+                if request.system_instruction:
+                    messages.append({"role": "system", "content": request.system_instruction})
+                messages.append({"role": "user", "content": request.prompt})
+
                 async with httpx.AsyncClient(timeout=35.0) as http_client:
                     resp = await http_client.post(
                         "https://openrouter.ai/api/v1/chat/completions",
@@ -94,7 +106,7 @@ class LLMService:
                         },
                         json={
                             "model": "openai/gpt-4o-mini",
-                            "messages": [{"role": "user", "content": request.prompt}],
+                            "messages": messages,
                             "temperature": request.temperature
                         }
                     )
