@@ -643,10 +643,13 @@ async def extract_pdf_split(pdf: UploadFile = File(...), job_id: Optional[str] =
         dominant_subject = max(raw_merged.keys(), key=lambda k: len(raw_merged[k]))
         for subject, content in raw_merged.items():
             formatted_content = format_json_val_to_markdown(content).strip()
+            # Clean stray single-letter lines and empty headings
+            formatted_content = re.sub(r'(?:^|\n)\s*[a-zA-Z]\s*(?=\n|$)', '\n', formatted_content)
+            formatted_content = re.sub(r'(?:^|\n)\s*#{1,6}\s*(?=\n|$)', '\n', formatted_content).strip()
             if len(formatted_content) >= 500 or subject == dominant_subject:
                 merged_chunks[subject] = formatted_content
-            else:
-                # Merge thin snippet into dominant primary subject note under a clear section
+            elif len(formatted_content) >= 200 and re.search(r'(?<!\b[a-zA-Z])[.!?]["\'”’\)\]\}]*\s*$', formatted_content):
+                # Only merge thin snippet into dominant primary subject if it has substantial content and complete sentences
                 if dominant_subject not in merged_chunks:
                     merged_chunks[dominant_subject] = format_json_val_to_markdown(raw_merged[dominant_subject]).strip()
                 merged_chunks[dominant_subject] += f"\n\n### Related Observations ({subject})\n" + formatted_content
