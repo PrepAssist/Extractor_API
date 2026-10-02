@@ -303,10 +303,53 @@ async def rag_sync_endpoint(req: RagSyncRequest):
         
         print(f"[RAG Sync] 🚀 Starting Pinecone matching for {len(batch_notes)} notes...")
 
+        raw_docs_map = {d["id"]: d for d in raw_docs if d.get("id")}
+
+        def parse_timestamp_ms(val):
+            if not val:
+                return 0
+            if hasattr(val, "timestamp"):
+                return int(val.timestamp() * 1000)
+            if isinstance(val, (int, float)):
+                return int(val if val > 1e11 else val * 1000)
+            if isinstance(val, str):
+                s = val.strip()
+                if s.isdigit() or (s.replace(".", "", 1).isdigit()):
+                    try:
+                        num = float(s)
+                        return int(num if num > 1e11 else num * 1000)
+                    except:
+                        pass
+                try:
+                    return int(datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
+                except:
+                    pass
+                try:
+                    return int(datetime.strptime(s[:10], "%Y-%m-%d").timestamp() * 1000)
+                except:
+                    return 0
+            return 0
+
         async def process_single_note(note):
             t_start = time.time()
             final_combined = []
             vector = note.get("embedding")
+
+            # Laya Invariants: Check if note was previously merged or ignored
+            is_merged = bool(
+                note.get("isMerged") 
+                or note.get("lastMergedTimestamp") 
+                or (isinstance(note.get("mergedSources"), list) and len(note.get("mergedSources")) > 0)
+            )
+            last_merged_time = parse_timestamp_ms(note.get("lastMergedTimestamp", 0))
+            last_ignored_time = parse_timestamp_ms(note.get("lastIgnoredTimestamp", 0))
+            cutoff_time = max(last_ignored_time, last_merged_time)
+
+            ignored_set = set(note.get("ignoredUpdateIds", []))
+            merged_source_ids = set()
+            for s in (note.get("mergedSources") or []):
+                if isinstance(s, dict) and s.get("id"):
+                    merged_source_ids.add(str(s.get("id")))
             note_subject = str(note.get("subject", "")).lower().strip()
             search_namespaces = generate_dynamic_hashtags(note.get("title", ""), note.get("content", ""), note.get("tags", []))
             
@@ -346,6 +389,8 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                         for m in affairs_query.get("matches", []):
                             if m.get("score", 0) >= 0.25:
                                 doc_id = m.get("id")
+                                if not doc_id or doc_id in ignored_set or doc_id in merged_source_ids:
+                                    continue
                                 payload = m.get("metadata", {})
                                 
                                 cf_doc = db.collection("current_affairs").document(doc_id).get() if doc_id else None
@@ -360,16 +405,7 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                                     continue
                                 
                                 cf_created = cf_data.get("createdAt")
-                                item_ts = 0
-                                if cf_created and hasattr(cf_created, "timestamp"):
-                                    item_ts = int(cf_created.timestamp() * 1000)
-                                elif isinstance(cf_created, (int, float)):
-                                    item_ts = int(cf_created if cf_created > 1e11 else cf_created * 1000)
-                                elif date_str:
-                                    try:
-                                        item_ts = int(datetime.strptime(str(date_str)[:10], "%Y-%m-%d").timestamp() * 1000)
-                                    except:
-                                        item_ts = 0
+                                item_ts = parse_timestamp_ms(cf_created) or parse_timestamp_ms(date_str)
                                     
                                 matched_news.append({
                                     "title": real_title,
@@ -384,8 +420,10 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                                 })
                                 
                         # 2. Only raw notes uploaded by that specific user from cloud-vault (strictly excluding extracted notes / other users)
+                        # INVARIANT: If note is already merged (is_merged == True), NEVER ping or attach Cloud Vault raw notes!
+                        # Merged notes receive ONLY new Global News from that date onwards.
                         note_user_id = note.get("userId")
-                        if note_user_id and note_user_id != "unknown":
+                        if not is_merged and note_user_id and note_user_id != "unknown":
                             personal_vault_index = pc.Index("cloud-vault")
                             personal_vault_query = await asyncio.to_thread(
                                 personal_vault_index.query,
@@ -412,7 +450,18 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                                         base_id = raw_id.split("_chunk_")[0]
                                         if base_id == note.get("id") or base_id not in valid_raw_note_ids:
                                             continue
+                                        if base_id in ignored_set or base_id in merged_source_ids:
+                                            continue
+                                        raw_doc = raw_docs_map.get(base_id, {})
                                         payload = res.get("metadata", {})
+                                        raw_ts = (
+                                            parse_timestamp_ms(raw_doc.get("createdAt"))
+                                            or parse_timestamp_ms(raw_doc.get("updatedAt"))
+                                            or parse_timestamp_ms(payload.get("createdAt"))
+                                            or parse_timestamp_ms(payload.get("timestamp"))
+                                        )
+                                        if cutoff_time > 0 and (not raw_ts or raw_ts <= cutoff_time):
+                                            continue
                                         vault_title = str(payload.get("title", ""))
                                         if "[extracted]" in vault_title.lower() or "[extracting]" in vault_title.lower():
                                             continue
@@ -433,7 +482,18 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                                 base_id = raw_id.split("_chunk_")[0]
                                 if base_id == note.get("id") or base_id not in valid_raw_note_ids:
                                     continue
+                                if base_id in ignored_set or base_id in merged_source_ids:
+                                    continue
+                                raw_doc = raw_docs_map.get(base_id, {})
                                 payload = res.get("metadata", {})
+                                raw_ts = (
+                                    parse_timestamp_ms(raw_doc.get("createdAt"))
+                                    or parse_timestamp_ms(raw_doc.get("updatedAt"))
+                                    or parse_timestamp_ms(payload.get("createdAt"))
+                                    or parse_timestamp_ms(payload.get("timestamp"))
+                                )
+                                if cutoff_time > 0 and (not raw_ts or raw_ts <= cutoff_time):
+                                    continue
                                 vault_title = str(payload.get("title", ""))
                                 if "[extracted]" in vault_title.lower() or "[extracting]" in vault_title.lower():
                                     continue
@@ -517,23 +577,26 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                     except Exception as pinecone_err:
                         print("Pinecone Query error:", pinecone_err)
                         
-                    ignored_set = set(note.get("ignoredUpdateIds", []))
-                    last_ignored_time = note.get("lastIgnoredTimestamp", 0)
+                    if is_merged:
+                        valid_personal = []
+                    else:
+                        unignored_vault = [
+                            m for m in matched_vault 
+                            if m.get("id") not in ignored_set and m.get("id") not in merged_source_ids
+                        ]
+                        min_raw_count = max(3, min(5, len(unignored_vault)))
+                        valid_personal = unignored_vault[:min_raw_count]
 
-                    # Laya Point-in-Time Ignore Filter for Current Affairs news
                     def is_news_valid(item):
-                        if item.get("id") in ignored_set:
+                        item_id = item.get("id")
+                        if not item_id or item_id in ignored_set or item_id in merged_source_ids:
                             return False
-                        if last_ignored_time and last_ignored_time > 0:
+                        if cutoff_time > 0:
                             ts = item.get("timestamp", 0)
-                            if ts and ts <= last_ignored_time:
+                            if not ts or ts <= cutoff_time:
                                 return False
                         return True
 
-                    # Laya Minimum 3 Raw Notes Guarantee: Take at least 3 raw notes whenever available (min 3, up to 5)
-                    unignored_vault = [m for m in matched_vault if m.get("id") not in ignored_set]
-                    min_raw_count = max(3, min(5, len(unignored_vault)))
-                    valid_personal = unignored_vault[:min_raw_count]
                     valid_news = [m for m in matched_news if is_news_valid(m)][:5]
                     
                     verified_news = []
@@ -565,7 +628,10 @@ async def rag_sync_endpoint(req: RagSyncRequest):
                 u_type = u.get("type")
                 if "[community insight]" in u_title or "[global vault]" in u_title or u_source == "current_affairs_sync" or not u_type:
                     continue
-                if u.get("id") in note_ignored_set:
+                u_id = str(u.get("id", ""))
+                if u_id in note_ignored_set or u_id in merged_source_ids:
+                    continue
+                if is_merged and (u_type == "vault" or "raw notes" in u_source or "[personal vault]" in u_title):
                     continue
                 clean_existing.append(u)
 
