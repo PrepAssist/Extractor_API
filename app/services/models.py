@@ -24,6 +24,8 @@ class GenerationRequest(BaseModel):
 
     stream: bool = False
 
+    system_instruction: Optional[str] = None
+
 
 class GenerationResponse(BaseModel):
 

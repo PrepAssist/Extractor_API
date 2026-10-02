@@ -1,3 +1,5 @@
+import hashlib
+import time
 from typing import List, Dict, Any, Optional
 from langchain_core.prompts import PromptTemplate
 from langchain_core.output_parsers import StrOutputParser
@@ -9,6 +11,57 @@ from app.services.models import GenerationRequest, LLMModel
 from app.constants.prompts import get_notes_merge_prompt
 
 retrieval_service = RetrievalService()
+
+
+class NotesGenKVCache:
+    """In-process KV cache for Notes Generation results.
+
+    Eliminates redundant Pinecone vector searches and Gemini LLM generation
+    for repeated topic queries within the same session or across sessions.
+
+    Cache key: SHA-256(userId : subject : topic) — strictly user-isolated.
+    TTL: 24 hours. LRU eviction at 1,000 entries (20% oldest pruned).
+
+    IMPORTANT: Only successful note generations (non-empty markdownContext)
+    are stored. Errors and empty fallbacks are never cached so that subsequent
+    requests always attempt a fresh live generation.
+    """
+
+    def __init__(self, max_entries: int = 1000, ttl_seconds: int = 86400):
+        self.max_entries = max_entries
+        self.ttl = ttl_seconds
+        self._cache: Dict[str, Dict[str, Any]] = {}
+
+    def _make_key(self, topic: str, subject: Optional[str], user_id: Optional[str]) -> str:
+        uid = str(user_id or "anonymous").strip().lower()
+        sub = str(subject or "general").strip().lower()
+        top = str(topic or "").strip().lower()
+        raw = f"{uid}:{sub}:{top}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def get(self, topic: str, subject: Optional[str] = None, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        key = self._make_key(topic, subject, user_id)
+        item = self._cache.get(key)
+        if not item:
+            return None
+        if time.time() > item["expires_at"]:
+            del self._cache[key]
+            return None
+        print(f"[Notes Gen KV Cache] HIT for topic='{topic}' user={user_id or 'anon'} (0ms Pinecone + 0ms Gemini)")
+        return item["data"]
+
+    def set(self, topic: str, subject: Optional[str], user_id: Optional[str], data: Dict[str, Any]) -> None:
+        if len(self._cache) >= self.max_entries:
+            # LRU eviction: prune oldest 20%
+            sorted_keys = sorted(self._cache, key=lambda k: self._cache[k]["created_at"])
+            for k in sorted_keys[: max(1, self.max_entries // 5)]:
+                self._cache.pop(k, None)
+        key = self._make_key(topic, subject, user_id)
+        now = time.time()
+        self._cache[key] = {"data": data, "created_at": now, "expires_at": now + self.ttl}
+
+
+_notes_gen_kv_cache = NotesGenKVCache()
 
 # Prompt template for merging notes updates via LangChain
 NOTES_MERGE_PROMPT_TEMPLATE = """You are a hyper-intelligent UPSC Civil Services exam mentor specializing exclusively in synthesizing robust conceptual structures.
@@ -173,7 +226,12 @@ class LangChainNotesGenerationPipeline:
         return "\n\n---\n\n".join(formatted)
 
     async def execute(self, topic: str, subject: Optional[str] = None, user_id: Optional[str] = None, top_k: int = 5) -> Dict[str, Any]:
-        # 1. Vector Search via Pinecone (strictly user-isolated)
+        # 0. KV Cache check — saves Pinecone + Gemini call entirely on repeat topics
+        cached = _notes_gen_kv_cache.get(topic, subject=subject, user_id=user_id)
+        if cached:
+            return {**cached, "kv_cache_hit": True}
+
+        # 1. Vector Search via Pinecone (strictly user-isolated by user_id)
         context_str = ""
         matches = []
         try:
@@ -200,11 +258,18 @@ class LangChainNotesGenerationPipeline:
         markdown_text = re.sub(r'^```[a-z]*\s*', '', markdown_text, flags=re.IGNORECASE)
         markdown_text = re.sub(r'```$', '', markdown_text).strip()
 
-        return {
+        result = {
             "title": topic,
             "markdownContext": markdown_text,
-            "contextUsed": len(matches) > 0
+            "contextUsed": len(matches) > 0,
+            "kv_cache_hit": False
         }
+
+        # Only cache successful generations (non-empty markdown)
+        if markdown_text and len(markdown_text.strip()) > 100:
+            _notes_gen_kv_cache.set(topic, subject=subject, user_id=user_id, data=result)
+
+        return result
 
 
 langchain_notes_merge_pipeline = LangChainNotesMergePipeline()

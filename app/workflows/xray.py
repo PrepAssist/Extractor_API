@@ -1,6 +1,7 @@
 import asyncio
 import time
 import json_repair
+import hashlib
 from typing import Dict, Any, Optional
 
 from app.services.embedding_service import embedding_service
@@ -8,6 +9,50 @@ from app.services.retrieval_service import retrieval_service
 from app.reranker.service import reranker_service
 from app.services.llm_service import llm_service
 from app.services.models import GenerationRequest, LLMModel
+
+class XRayKVCache:
+    """High-speed in-memory KV cache for X-Ray sentence synthesis.
+    Eliminates redundant embedding, vector search, and LLM generation
+    for repeat clicks on sentences across documents and sessions.
+    """
+    def __init__(self, max_entries: int = 2000, ttl_seconds: int = 86400):
+        self.max_entries = max_entries
+        self.ttl = ttl_seconds
+        self._cache: Dict[str, Dict[str, Any]] = {}
+
+    def _get_key(self, sentence: str, subject: Optional[str], section_heading: Optional[str], local_context: Optional[str] = None) -> str:
+        s_norm = str(sentence or "").strip().lower()
+        sub_norm = str(subject or "general").strip().lower()
+        head_norm = str(section_heading or "").strip().lower()
+        ctx_norm = str(local_context or "")[:120].strip().lower()
+        raw = f"{sub_norm}:{head_norm}:{ctx_norm}:{s_norm}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def get(self, sentence: str, subject: Optional[str] = None, section_heading: Optional[str] = None, local_context: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        key = self._get_key(sentence, subject, section_heading, local_context)
+        item = self._cache.get(key)
+        if not item:
+            return None
+        if time.time() > item["expires_at"]:
+            del self._cache[key]
+            return None
+        return item["data"]
+
+    def set(self, sentence: str, subject: Optional[str], section_heading: Optional[str], data: Dict[str, Any], local_context: Optional[str] = None):
+        if len(self._cache) >= self.max_entries:
+            # Evict oldest 20%
+            sorted_keys = sorted(self._cache.keys(), key=lambda k: self._cache[k]["created_at"])
+            for k in sorted_keys[:max(1, self.max_entries // 5)]:
+                self._cache.pop(k, None)
+        key = self._get_key(sentence, subject, section_heading, local_context)
+        now = time.time()
+        self._cache[key] = {
+            "data": data,
+            "created_at": now,
+            "expires_at": now + self.ttl
+        }
+
+xray_kv_cache = XRayKVCache()
 
 class XRayWorkflow:
     async def execute(
@@ -18,6 +63,15 @@ class XRayWorkflow:
         section_heading: Optional[str] = None,
         vector: Optional[list] = None
     ) -> Dict[str, Any]:
+        # 0. High-Speed KV Cache Check (0ms latency, 0 token cost)
+        cached_result = xray_kv_cache.get(sentence, subject=subject, section_heading=section_heading, local_context=local_context)
+        if cached_result:
+            print(f"[X-Ray KV Cache] HIT for sentence: '{str(sentence)[:50]}...' with subject: {subject} (0ms LLM overhead)")
+            hit_copy = dict(cached_result) if isinstance(cached_result, dict) else cached_result
+            if isinstance(hit_copy, dict):
+                hit_copy["kv_cache_hit"] = True
+            return hit_copy
+
         print(f"[X-Ray Workflow] Starting processing for sentence: '{sentence[:50]}...' with subject: {subject}, heading: {section_heading}")
         
         t_start = time.perf_counter()
@@ -156,14 +210,7 @@ class XRayWorkflow:
             "mcq_focus": f"UPSC Prelims MCQ testing conceptual fundamentals of {subject or 'General Studies'}."
         })
 
-        extraction_prompt = f"""You are a {cfg['role']}.
-
-The student has highlighted the following target statement from their uploaded document:
-"{sentence}"
-{f'Identified Section/Heading: {section_heading}' if section_heading else ''}
-
-{local_context_block}
-{pinecone_context_block}
+        system_instruction = f"""You are a {cfg['role']}.
 
 CRITICAL SUBJECT LENS MANDATE:
 - Active Subject: {subject.upper() if subject else 'GENERAL STUDIES'}
@@ -184,19 +231,27 @@ FIELD-BY-FIELD SUBJECT DIRECTIVES:
 4. "references": List 2 specific standard UPSC reference books or government reports (e.g., {cfg['references'].replace(chr(10), ', ')}).
 5. "prelims_practice": Generate EXACTLY 1 challenging, high-quality UPSC Prelims MCQ based directly on this topic. {cfg['mcq_focus']} Format as a JSON array of 1 object with keys: question, options (an object with keys a, b, c, d), answer, and explanation.
 
-Generate a JSON object containing these keys:
+OUTPUT FORMAT:
+Generate a valid JSON object containing these exact keys:
 1. "deep_dive"
 2. "current_affairs"
 3. "prelims_practice" (Array of 1 MCQ object)
 4. "history"
 5. "references"
 
-Output ONLY raw parseable JSON without any markdown formatting or codeblocks.
+Output ONLY raw parseable JSON without any markdown formatting or codeblocks."""
+
+        user_prompt = f"""{local_context_block}
+{pinecone_context_block}
+The student has highlighted the following target statement from their uploaded document:
+"{sentence}"
+{f'Identified Section/Heading: {section_heading}' if section_heading else ''}
 """
 
-        print(f"[X-Ray Workflow] Phase 5: Sending dual-context to LLM Engine (gemini-2.5-flash) with {subject or 'General'} syllabus lens...")
+        print(f"[X-Ray Workflow] Phase 5: Sending dual-context to LLM Engine (gemini-2.5-flash) with {subject or 'General'} syllabus lens & native KV caching...")
         req = GenerationRequest(
-            prompt=extraction_prompt,
+            prompt=user_prompt,
+            system_instruction=system_instruction,
             model=LLMModel.GEMINI_FLASH,
             temperature=0.1,
             max_tokens=2500
@@ -351,26 +406,33 @@ Output ONLY raw parseable JSON without any markdown formatting or codeblocks.
                 raw_ref = _to_str(references).strip()
                 references_str = raw_ref if raw_ref and "synthesis failed" not in raw_ref.lower() else fallback_refs
 
-            return {
+            final_result = {
                 "match": match_status,
                 "similarity": strict_matches[0].get("score") if strict_matches else (0.85 if local_context else 0.70),
                 "deep_dive": deep_dive,
                 "current_affairs": current_affairs,
                 "prelims_practice": prelims_str,
                 "history": history,
-                "references": references_str
+                "references": references_str,
+                "kv_cache_hit": False
             }
+            if match_status:
+                xray_kv_cache.set(sentence, subject=subject, section_heading=section_heading, data=final_result, local_context=local_context)
+            return final_result
         except Exception as e:
             print("[X-Ray Workflow] Error: Failed to parse XRay JSON:", e)
-            return {
+            fallback_result = {
                 "match": True if local_context else False,
                 "similarity": 0.80 if local_context else 0.65,
                 "deep_dive": fallback_deep_dive,
                 "current_affairs": fallback_ca,
                 "prelims_practice": _get_fallback_mcq(sentence),
                 "history": fallback_history,
-                "references": fallback_refs
+                "references": fallback_refs,
+                "kv_cache_hit": False
             }
+            # Note: Do not write degraded fallback to the long-term KV cache so subsequent attempts can call the live LLM
+            return fallback_result
 
 xray_workflow = XRayWorkflow()
 
