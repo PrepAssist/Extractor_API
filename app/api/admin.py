@@ -845,7 +845,12 @@ async def pib_fetch_list(req: PIBFetchRequest):
                 
         print(f"[pib-scraper] Successfully fetched {len(releases)} releases for {req.date}")
         
-        google_api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+        google_api_key = (
+            os.environ.get("GEMINI_API_KEY")
+            or getattr(settings, "GEMINI_API_KEY", None)
+            or os.environ.get("GOOGLE_API_KEY")
+            or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+        )
         if len(releases) > 0 and google_api_key:
             try:
                 from google import genai
@@ -862,17 +867,24 @@ Return ONLY a RAW JSON array of integers representing the indices of the selecte
 
 TITLES LIST:
 {titles_payload}"""
-                client_genai = genai.Client(api_key=google_api_key)
+                client_genai = genai.Client(api_key=google_api_key, http_options={'api_version': 'v1beta'})
                 response = client_genai.models.generate_content(
                     model='gemini-2.5-flash',
                     contents=prompt,
-                    config=types.GenerateContentConfig(response_mime_type="application/json")
+                    config=types.GenerateContentConfig(
+                        max_output_tokens=8192,
+                        response_mime_type="application/json"
+                    )
                 )
                 
                 clean_text = re.sub(r'```json', '', response.text)
                 clean_text = re.sub(r'```', '', clean_text).strip()
                 
-                selected_indices = json.loads(clean_text)
+                try:
+                    selected_indices = json.loads(clean_text)
+                except Exception:
+                    import json_repair
+                    selected_indices = json_repair.loads(clean_text)
                 if isinstance(selected_indices, list):
                     for idx in selected_indices:
                         if 0 <= idx < len(releases):
@@ -903,16 +915,16 @@ async def fetch_release_text(prid: str) -> str:
         pdf_div_start = html.find('id="PdfDiv"')
         if pdf_div_start == -1:
             raise Exception(f"Detail page for PRID {prid} is missing id=\"PdfDiv\" content container.")
-            
+
         div_start = html.rfind('<div', 0, pdf_div_start)
         open_divs = 0
         pos = div_start
         pdf_div_content = ""
-        
+
         while pos < len(html):
             next_open = html.find('<div', pos)
             next_close = html.find('</div>', pos)
-            
+
             if next_close == -1: break
             if next_open != -1 and next_open < next_close:
                 open_divs += 1
@@ -942,8 +954,13 @@ async def pib_process(req: PIBProcessRequest):
     if not req.date or not req.releases or not isinstance(req.releases, list) or len(req.releases) == 0:
         raise HTTPException(status_code=400, detail="Missing date or releases array")
         
-    google_api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
-    open_router_key = os.environ.get("OPENROUTER_API_KEY")
+    google_api_key = (
+        os.environ.get("GEMINI_API_KEY")
+        or getattr(settings, "GEMINI_API_KEY", None)
+        or os.environ.get("GOOGLE_API_KEY")
+        or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+    )
+    open_router_key = os.environ.get("OPENROUTER_API_KEY") or getattr(settings, "OPENROUTER_API_KEY", None)
     
     if not google_api_key and not open_router_key:
         raise HTTPException(status_code=500, detail="Missing AI API credentials in backend.")
@@ -963,6 +980,7 @@ async def pib_process(req: PIBProcessRequest):
         try:
             raw_content = await fetch_release_text(prid)
             
+            stage = "ai-synthesis"
             prompt = f"""You are a top-tier UPSC Civil Services Examiner. 
 Analyze the following official Press Information Bureau (PIB) press release from "{ministry}". 
 Provide a high-yield, comprehensive UPSC-focused summary suitable for Civil Services candidates.
@@ -980,11 +998,14 @@ PIB RELEASE CONTENT:
             ai_result_text = ""
             if google_api_key:
                 try:
-                    client_genai = genai.Client(api_key=google_api_key)
+                    client_genai = genai.Client(api_key=google_api_key, http_options={'api_version': 'v1beta'})
                     response = client_genai.models.generate_content(
                         model='gemini-2.5-flash',
                         contents=prompt,
-                        config=types.GenerateContentConfig(response_mime_type="application/json")
+                        config=types.GenerateContentConfig(
+                            max_output_tokens=8192,
+                            response_mime_type="application/json"
+                        )
                     )
                     ai_result_text = response.text.strip()
                 except Exception as gemini_err:
@@ -1013,7 +1034,12 @@ PIB RELEASE CONTENT:
                 
             clean_text = re.sub(r'^```json\s*', '', ai_result_text)
             clean_text = re.sub(r'\s*```$', '', clean_text).strip()
-            parsed_result = json.loads(clean_text)
+            try:
+                parsed_result = json.loads(clean_text)
+            except Exception as json_err:
+                print(f"[pib-scraper] Direct json.loads failed ({json_err}). Using json_repair...")
+                import json_repair
+                parsed_result = json_repair.loads(clean_text)
             
             u_title = parsed_result.get("title", original_title)
             u_tags = [str(t).lower().strip() for t in parsed_result.get("tags", []) if str(t).strip()]
@@ -1023,6 +1049,7 @@ PIB RELEASE CONTENT:
             if not u_content:
                 raise Exception("AI successfully parsed text but output empty summary content.")
                 
+            stage = "firestore-write"
             from google.cloud import firestore
             print(f"[pib-scraper] Saving {prid} to Firestore collection 'current_affairs'...")
             doc_ref = db.collection("current_affairs").document()
@@ -1032,14 +1059,17 @@ PIB RELEASE CONTENT:
                 "content": u_content,
                 "tags": u_tags,
                 "publishDate": req.date,
+                "pibId": str(prid),
                 "createdAt": firestore.SERVER_TIMESTAMP
             })
             
+            stage = "vectorize"
             print(f"[pib-scraper] Vectorizing {doc_ref.id} and syncing to Pinecone...")
             text_to_embed = f"{u_title}\n{u_content[:5000]}"
+            vectorized = False
             try:
                 vector = await generate_upsc_identity(text_to_embed)
-                pinecone_api_key = os.environ.get("PINECONE_API_KEY")
+                pinecone_api_key = os.environ.get("PINECONE_API_KEY") or getattr(settings, "PINECONE_API_KEY", None)
                 if pinecone_api_key:
                     from pinecone import Pinecone
                     pc = Pinecone(api_key=pinecone_api_key)
@@ -1054,10 +1084,11 @@ PIB RELEASE CONTENT:
                             "publish_date": req.date
                         }
                     }])
+                    vectorized = True
             except Exception as v_error:
                 print(f"[pib-scraper] Failed to vectorize article {doc_ref.id}: {v_error}")
                 
-            processed.append({"prid": prid, "title": u_title})
+            processed.append({"prid": prid, "title": u_title, "id": doc_ref.id, "vectorized": vectorized})
             
         except Exception as e:
             import traceback
@@ -1095,14 +1126,19 @@ async def xray_pdf_parse(file: UploadFile = File(...)):
         return {"success": True, "text": extracted_text}
         
     print("PDF appears to be rasterized or scanned. Routing to Gemini OCR...")
-    api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+    api_key = (
+        os.environ.get("GEMINI_API_KEY")
+        or getattr(settings, "GEMINI_API_KEY", None)
+        or os.environ.get("GOOGLE_API_KEY")
+        or os.environ.get("GOOGLE_GENERATIVE_AI_API_KEY")
+    )
     if not api_key:
         raise HTTPException(status_code=500, detail="Fatal Error: Missing Native API Credentials.")
         
     try:
         from google import genai
         from google.genai import types as genai_types
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(api_key=api_key, http_options={'api_version': 'v1beta'})
         
         prompt = "Extract absolutely all text mechanically from this academic PDF document exactly matching its linear layout natively. Do not summarize, skip, or format using markdown. Process and extract raw content seamlessly across every page."
         

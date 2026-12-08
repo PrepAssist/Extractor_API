@@ -133,9 +133,11 @@ RULES:
 # ─── HANDWRITTEN OCR EXTRACTION ───────────────────────────────────────────────
 
 HANDWRITTEN_NOTES_EXTRACTION_PROMPT = (
-    "Extract and meticulously format the handwritten notes inside this document explicitly into clean markdown. "
-    "Maintain its academic tone entirely. Ignore crossed-out text. Utilize structural headers and bullet points "
-    "where logically derived from the handwriting structure."
+    "Extract ALL readable text from this image — whether it is handwritten notes, printed textbook/newspaper "
+    "text, a digital notepad/document screenshot, or slides — and format it cleanly into structured UPSC study "
+    "notes in Markdown. Start with a concise `# Topic Title` heading reflecting the main subject. Ignore "
+    "crossed-out text or UI chrome (battery/time/navigation bars), and use clear headings and bullet points "
+    "where appropriate. Never refuse printed, typed, or screenshot text."
 )
 
 OPENROUTER_FALLBACK_SYSTEM_PROMPT = (

@@ -332,6 +332,17 @@ async def delete_note(note_id: str):
                 # Delete note
                 doc_ref.delete()
         await asyncio.to_thread(_delete)
+
+        # Purge associated vector(s) from Pinecone cloud-vault
+        try:
+            from app.pinecone.client import pc
+            if pc:
+                idx = pc.Index("cloud-vault")
+                chunk_ids = [note_id] + [f"{note_id}_chunk_{i}" for i in range(30)]
+                await asyncio.to_thread(idx.delete, ids=chunk_ids)
+        except Exception as pe:
+            print(f"[delete_note] Pinecone purge notice: {pe}")
+
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

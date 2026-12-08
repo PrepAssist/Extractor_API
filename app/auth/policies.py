@@ -21,7 +21,8 @@ ROLE_PERMISSIONS = {
         Scope.QUIZ_USE,
         Scope.NOTES_USE,
         Scope.FLASHCARD_USE,
-        Scope.SUMMARY_USE
+        Scope.SUMMARY_USE,
+        Scope.ADMIN
     ],
     Role.EDITOR: [
         Scope.DOCUMENT_READ,

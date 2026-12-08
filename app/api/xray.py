@@ -270,7 +270,9 @@ def find_nearest_heading(sentences: list, idx: int) -> Optional[str]:
 @router.post("/process-file", dependencies=[Depends(require_permission(Scope.DOCUMENT_READ))])
 async def xray_process_file(
     file: UploadFile = File(...),
-    subject: Optional[str] = Form(None)
+    subject: Optional[str] = Form(None),
+    pages: Optional[str] = Form(None),
+    force_refresh: Optional[str] = Form(None)
 ):
     try:
         file_bytes = await file.read()
@@ -279,8 +281,18 @@ async def xray_process_file(
 
         # SHA-256 Server Cache Check
         file_hash = hashlib.sha256(file_bytes).hexdigest()
-        cache_path = os.path.join(XRAY_CACHE_DIR, f"xray_{file_hash}_{subject or 'gen'}.json")
-        if os.path.exists(cache_path):
+        subj_raw = (subject or 'gen').strip()
+        subj_hash = hashlib.sha256(subj_raw.encode()).hexdigest()[:10]
+        clean_subj = re.sub(r'[^a-zA-Z0-9_\-]', '_', subj_raw)[:20]
+        cache_slug = f"xray_{file_hash}_{clean_subj}_{subj_hash}"
+        if pages and pages.strip():
+            page_hash = hashlib.sha256(pages.strip().encode()).hexdigest()[:10]
+            clean_p = re.sub(r'[^a-zA-Z0-9_\-]', '_', pages.strip())[:20]
+            cache_slug += f"_p{clean_p}_{page_hash}"
+        cache_path = os.path.join(XRAY_CACHE_DIR, f"{cache_slug}.json")
+        is_force = str(force_refresh or "").lower() in ["true", "1", "yes"]
+
+        if os.path.exists(cache_path) and not is_force:
             try:
                 with open(cache_path, "r", encoding="utf-8") as f:
                     cached_result = json.load(f)
@@ -310,6 +322,74 @@ async def xray_process_file(
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
             temp_file.write(file_bytes)
             temp_path = temp_file.name
+
+        # Slicing target pages for PDF if requested
+        if suffix.lower() == ".pdf" and pages and pages.strip():
+            pdf_doc = None
+            sliced_temp = None
+            try:
+                import fitz
+                pdf_doc = fitz.open(temp_path)
+                total_p = pdf_doc.page_count
+                selected_pages = set()
+                for part in pages.strip().split(','):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    if '-' in part:
+                        bounds = part.split('-')
+                        if len(bounds) == 2:
+                            try:
+                                s_p = int(bounds[0].strip())
+                                e_p = int(bounds[1].strip())
+                                s_p = max(1, s_p)
+                                e_p = min(total_p, e_p)
+                                if s_p <= e_p:
+                                    for p_num in range(s_p, e_p + 1):
+                                        selected_pages.add(p_num - 1)
+                            except ValueError:
+                                pass
+                    else:
+                        try:
+                            p_num = int(part)
+                            if 1 <= p_num <= total_p:
+                                selected_pages.add(p_num - 1)
+                        except ValueError:
+                            pass
+                sorted_page_list = sorted(list(selected_pages))
+                if sorted_page_list:
+                    pdf_doc.select(sorted_page_list)
+                    sliced_temp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
+                    pdf_doc.save(sliced_temp.name)
+                    pdf_doc.close()
+                    pdf_doc = None
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
+                    temp_path = sliced_temp.name
+                else:
+                    if os.path.exists(temp_path):
+                        os.unlink(temp_path)
+                    raise HTTPException(status_code=400, detail="Requested page selection contains no valid pages for this document.")
+            except HTTPException:
+                raise
+            except Exception as slice_err:
+                print(f"[XRAY PAGE SLICE ERROR] {slice_err}")
+                if os.path.exists(temp_path):
+                    os.unlink(temp_path)
+                if sliced_temp and os.path.exists(sliced_temp.name):
+                    try:
+                        os.unlink(sliced_temp.name)
+                    except OSError:
+                        pass
+                raise HTTPException(status_code=400, detail=f"Failed to process requested pages: {slice_err}")
+            finally:
+                if pdf_doc:
+                    try:
+                        pdf_doc.close()
+                    except Exception:
+                        pass
 
         # Extract text via extract_file
         extracted_data = extract_file(temp_path, skip_ingestion=True)
